@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import './styles.css';
 import { createSkyLife, isNearWhaleRoute } from './life.js';
+import { Batcher, getMaterial, groundMaterial, loadAssets, shared, spawn, updateGlow } from './assets.js';
+import { CloudField, SkyEnvironment, Steam, createCloudFloor, createSkyMaterial, createWaterfall, updateCloudLight } from './sky.js';
+import { RenderPipeline } from './render.js';
+import { buildTunnels, clearTerrain, landAt, lands, loadLands, terrainHeight, tunnelDepth, tunnels } from './terrain.js';
+import { Precipitation, climate, updateClimate } from './climate.js';
+import { furnishLand } from './biomes.js';
+import world from './world.json';
 
 window.__CJ_MODULE_READY__ = true;
 clearTimeout(window.__CJ_WATCHDOG__);
@@ -24,18 +31,18 @@ const isMobile = matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad
 const weakDevice = (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) || (navigator.deviceMemory && navigator.deviceMemory <= 4);
 const initialQuality = isMobile ? (weakDevice ? 'low' : 'medium') : 'high';
 const qualityProfiles = {
-  low: { pixelRatio: 1, shadows: false, shadowSize: 512, cloudLobes: 130, farIslands: 9, treeLimit: 220, trackSegments: 360, weatherParticles: 260, drawDistance: 5200 },
-  medium: { pixelRatio: 1.3, shadows: true, shadowSize: 768, cloudLobes: 240, farIslands: 15, treeLimit: 420, trackSegments: 520, weatherParticles: 520, drawDistance: 6200 },
-  high: { pixelRatio: 1.65, shadows: true, shadowSize: 2048, cloudLobes: 390, farIslands: 24, treeLimit: 720, trackSegments: 720, weatherParticles: 850, drawDistance: 7200 },
+  low: { pixelRatio: 1, shadows: false, shadowSize: 512, clouds: 170, farIslands: 14, treeLimit: 260, grass: 0.12, trackStep: 14, weatherParticles: 260, drawDistance: 6000 },
+  medium: { pixelRatio: 1.3, shadows: true, shadowSize: 1024, clouds: 320, farIslands: 28, treeLimit: 460, grass: 0.4, trackStep: 10, weatherParticles: 520, drawDistance: 8000 },
+  high: { pixelRatio: 1.75, shadows: true, shadowSize: 2048, clouds: 560, farIslands: 44, treeLimit: 820, grass: 1, trackStep: 8, weatherParticles: 850, drawDistance: 9500 },
 };
 
 const cameraModes = ['CHASE', 'LOCOMOTIVE POV', 'PASSENGER WINDOW', 'SIDE CINEMATIC', 'ORBIT', "BIRD'S-EYE", 'MAP', 'SKY CINEMATIC'];
 const cameraShortLabels = ['CHASE', 'CAB', 'WINDOW', 'SIDE', 'ORBIT', 'AERIAL', 'MAP', 'SKY'];
-const routeNames = ['MEADOW LINE', 'CROWN LINE', 'TEMPEST LINE'];
+const routeNames = world.routes.map((route) => route.name);
 
 const state = {
   quality: initialQuality, started: false, paused: false, selectedTrain: 0, cameraMode: 0, orbitYaw: Math.PI, orbitPitch: 0.26,
-  orbitDistance: 56, dragging: false, pointerX: 0, pointerY: 0, weather: 'clear', timeMode: 'cycle', timeOfDay: 0.66,
+  orbitDistance: 56, dragging: false, pointerX: 0, pointerY: 0, weather: 'auto', timeMode: 'cycle', timeOfDay: 0.66,
   cinematics: true, audioEnabled: true, pendingRoute: 0, lastFrame: performance.now(), elapsed: 0, frames: 0, fpsFrames: 0, fpsTime: 0,
   mapOpen: false, settingsOpen: false, lastScenicKey: '', eventTimer: 0, cameraShake: 0, lightning: 0, bannerTimeout: 0,
 };
@@ -49,11 +56,12 @@ let hemisphere;
 let skyMaterial;
 let skyDome;
 let starField;
-let cloudOcean;
-let cloudInstances;
-let weatherPoints;
-let weatherPositions;
-let weatherVelocity;
+let cloudField;
+let steam;
+let pipeline;
+let environment;
+const batch = new Batcher();
+let precipitation;
 let routes = [];
 let trains = [];
 let signals = [];
@@ -103,31 +111,31 @@ function canUseWebGL() {
   } catch { return false; }
 }
 
-function colorMaterial(color, options = {}) {
-  return new THREE.MeshStandardMaterial({ color, roughness: options.roughness ?? 0.82, metalness: options.metalness ?? 0.02, flatShading: options.flatShading ?? false, ...options });
-}
-
 const materials = {};
 function createMaterials() {
   Object.assign(materials, {
-    rail: colorMaterial(0x4c5658, { roughness: 0.3, metalness: 0.74 }), railTop: colorMaterial(0xa5b2ad, { roughness: 0.2, metalness: 0.84 }),
-    sleeper: colorMaterial(0x60412e, { roughness: 0.96 }), deck: colorMaterial(0x7a5a45, { roughness: 0.9, flatShading: true }), darkWood: colorMaterial(0x3f3028), brass: colorMaterial(0xc79a48, { roughness: 0.34, metalness: 0.63 }),
-    stone: colorMaterial(0x717b72, { flatShading: true }), paleStone: colorMaterial(0xa6a690, { flatShading: true }), ballast: colorMaterial(0x6f675a, { roughness: 1, flatShading: true }),
-    rock: colorMaterial(0x687268, { flatShading: true }), rockWarm: colorMaterial(0x816f5e, { flatShading: true }), rockCold: colorMaterial(0x74818b, { flatShading: true }),
-    grass: colorMaterial(0x779957, { flatShading: true }), gardenGrass: colorMaterial(0x68a36a, { flatShading: true }), mangoGrass: colorMaterial(0xb5954f, { flatShading: true }),
-    frostGrass: colorMaterial(0xd9e4dd, { flatShading: true }), stormGrass: colorMaterial(0x596b62, { flatShading: true }),
-    plaster: colorMaterial(0xe8ddbd), plasterWarm: colorMaterial(0xefd4a4), teal: colorMaterial(0x376f72), terracotta: colorMaterial(0xa9563f),
-    navy: colorMaterial(0x2d4859), red: colorMaterial(0x893f36), green: colorMaterial(0x466944), purple: colorMaterial(0x5e4b70), goldPaint: colorMaterial(0xb8883f),
-    railwayOrange: colorMaterial(0xc46b32, { roughness: 0.6, metalness: 0.13 }), copper: colorMaterial(0xa75c35, { roughness: 0.42, metalness: 0.52 }),
-    enamelCream: colorMaterial(0xf0c985, { roughness: 0.56, metalness: 0.08 }), inkBlue: colorMaterial(0x243d48, { roughness: 0.5, metalness: 0.18 }),
-    glass: new THREE.MeshPhysicalMaterial({ color: 0xa7deea, transparent: true, opacity: 0.38, roughness: 0.16, metalness: 0.05, side: THREE.DoubleSide, depthWrite: false }),
-    window: new THREE.MeshStandardMaterial({ color: 0xffdc81, emissive: 0xffa93a, emissiveIntensity: 0.6, roughness: 0.34 }),
-    treeTrunk: colorMaterial(0x5d4130), pine: colorMaterial(0x315f4b, { flatShading: true }), leaf: colorMaterial(0x5f8d4b, { flatShading: true }),
-    leafGold: colorMaterial(0xb8793f, { flatShading: true }), snow: colorMaterial(0xe8f0ed, { flatShading: true }),
-    water: new THREE.MeshPhysicalMaterial({ color: 0x62b7ca, transparent: true, opacity: 0.76, roughness: 0.18, metalness: 0.05, depthWrite: false }),
-    signalPost: colorMaterial(0x374247, { metalness: 0.45 }), signalDark: colorMaterial(0x151b1d),
+    railTop: getMaterial('steel'), sleeper: getMaterial('wood', '9a7a5e'), ballast: getMaterial('ballast'), stone: getMaterial('stone'),
+    brass: getMaterial('brass'), rail: getMaterial('iron'), signalDark: getMaterial('iron'),
     redLight: new THREE.MeshBasicMaterial({ color: 0xff4f3e }), yellowLight: new THREE.MeshBasicMaterial({ color: 0xffc75c }), greenLight: new THREE.MeshBasicMaterial({ color: 0x66e38e }),
   });
+  // Signal lamps are bright enough to bloom.
+  ['redLight', 'yellowLight', 'greenLight'].forEach((name) => materials[name].color.multiplyScalar(2.4));
+}
+
+// Metre-scaled UVs for generated boxes so they match the tiling of the Blender models.
+function boxGeometry(width, height, depth, tile) {
+  const geometry = new THREE.BoxGeometry(width, height, depth);
+  const { position, normal, uv } = geometry.attributes;
+  for (let index = 0; index < position.count; index += 1) {
+    const flat = Math.abs(normal.getY(index)) > 0.5;
+    const alongX = Math.abs(normal.getX(index)) > 0.5;
+    uv.setXY(index, (alongX ? position.getZ(index) : position.getX(index)) / tile, (flat ? position.getZ(index) : position.getY(index)) / tile);
+  }
+  return geometry;
+}
+
+function placement(x, y, z, yaw = 0, sx = 1, sy = sx, sz = sx) {
+  return new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)), new THREE.Vector3(sx, sy, sz));
 }
 
 // Grand Cloud Junction is a through station on a straight east–west main line at HUB_TRACK_Y.
@@ -135,22 +143,35 @@ function createMaterials() {
 // switch routes through turnouts outside the platforms. In plan the loops nest (Crown outside
 // Meadow in the north, Tempest in the south), so no two lines ever cross at grade.
 const HUB_TRACK_Y = 338;
-const HUB_GROUND_Y = 335.6;
+const HUB_GROUND_Y = 336.35;
+const ISLAND_DROP = -2; // station islands sit just under the track deck
+const TURF = 0.45; // grass surface above an island's origin
 
-// [routeIndex, u, radius, biome, houses, trees, landmark, lateral]
-const islandDefinitions = [
-  [0, 0.26, 96, 'meadow', 3, 20, 'SUNSET ORCHARD', 11], [0, 0.49, 125, 'garden', 4, 26, 'FOLDED GARDENS', -12],
-  [0, 0.73, 105, 'mango', 4, 17, 'MANGO TIDE', 12], [1, 0.19, 125, 'meadow', 5, 22, 'CLOUD HARBOR', 14],
-  [1, 0.43, 120, 'pine', 2, 34, 'PINEWATCH', 12], [1, 0.65, 170, 'frost', 4, 36, 'FROST CROWN', -15],
-  [2, 0.5, 125, 'storm', 2, 18, 'THUNDER PASS', 14], [2, 0.77, 145, 'meadow', 3, 20, 'CELESTIAL GATE', -14],
-];
+// Floating station islands: [routeIndex, u, radius, biome, houses, trees, landmark, lateral]. Filled from
+// world.json once the lines are laid; the large landmasses live in terrain.js.
+const islandDefinitions = [];
+
+function nearestOnCurve(curve, [x, z], samples) {
+  let best = 0;
+  let gap = Infinity;
+  for (let index = 0; index <= samples; index += 1) {
+    const point = curve.getPointAt(index / samples);
+    const distance = Math.hypot(point.x - x, point.z - z);
+    if (distance < gap) { gap = distance; best = index / samples; }
+  }
+  return best;
+}
 
 function levelRouteAtStations(points, routeIndex) {
-  // Lay the railway flat across every station island and the hub, easing grades in over 260 m,
-  // so no part of a station's track can dip below the island's grass.
+  // Lay the railway flat through every station and the hub, easing grades in over 260 m, so no part
+  // of a station's track can dip below the ground around it.
   const rough = new THREE.CatmullRomCurve3(points, false, 'centripetal');
+  rough.arcLengthDivisions = 2400;
   const length = rough.getLength();
-  const flats = islandDefinitions.filter(([index]) => index === routeIndex).map(([, u, radius]) => ({ at: u * length, half: radius * 1.2 + 25, y: rough.getPointAt(u).y }));
+  const flats = world.stations.filter((station) => station.route === routeIndex && station.size !== 'grand').map((station) => {
+    const u = nearestOnCurve(rough, station.at, 1200);
+    return { at: u * length, half: station.island ? station.island[0] * 1.2 + 25 : 130, y: rough.getPointAt(u).y };
+  });
   flats.push({ at: 0, half: 420, y: HUB_TRACK_Y }, { at: length, half: 420, y: HUB_TRACK_Y });
   const count = Math.ceil(length / 10);
   const samples = [];
@@ -160,7 +181,9 @@ function levelRouteAtStations(points, routeIndex) {
     flats.forEach((flat) => { point.y = lerp(point.y, flat.y, 1 - smoothstep(flat.half, flat.half + 260, Math.abs(distance - flat.at))); });
     samples.push(point);
   }
-  return new THREE.CatmullRomCurve3(samples, false, 'centripetal');
+  const curve = new THREE.CatmullRomCurve3(samples, false, 'centripetal');
+  curve.arcLengthDivisions = count * 2;
+  return curve;
 }
 
 function createRouteDefinitions() {
@@ -168,31 +191,22 @@ function createRouteDefinitions() {
   const y = HUB_TRACK_Y;
   const eastTrunk = [v(0, y, 0), v(120, y, 0), v(240, y, 0)];
   const westTrunk = [v(-240, y, 0), v(-120, y, 0), v(0, y, 0)];
-  const definitions = [
-    {
-      name: routeNames[0], color: '#e7c26d', station: 'Sunset Orchard', regions: ['Grand Cloud Junction', 'Sunlit Meadow Isles', 'Folded Gardens', 'Mango Tide'],
-      points: [...eastTrunk, v(420, 337, 8), v(650, 322, 90), v(860, 296, 330), v(860, 266, 700), v(560, 240, 990), v(0, 222, 1090), v(-540, 238, 990), v(-820, 262, 700), v(-830, 292, 360), v(-610, 324, 70), v(-400, 337, 6), ...westTrunk],
-      landmarks: [{ u: 0.26, name: 'Sunset Orchard' }, { u: 0.49, name: 'Folded Gardens' }, { u: 0.73, name: 'Mango Tide' }],
-    },
-    {
-      name: routeNames[1], color: '#9ad6da', station: 'Frost Crown', regions: ['Grand Cloud Junction', 'Cloud Harbor', 'Whispering Pines', 'Frost Crown', 'Celestial Heights'],
-      points: [...eastTrunk, v(420, 339, 30), v(760, 372, 160), v(1150, 455, 470), v(1380, 585, 930), v(1150, 720, 1400), v(520, 785, 1600), v(-200, 735, 1520), v(-820, 620, 1280), v(-1220, 500, 860), v(-1100, 420, 450), v(-740, 358, 180), v(-440, 340, 38), ...westTrunk],
-      landmarks: [{ u: 0.19, name: 'Cloud Harbor' }, { u: 0.43, name: 'Pinewatch' }, { u: 0.65, name: 'Frost Crown' }],
-    },
-    {
-      name: routeNames[2], color: '#cc8f86', station: 'Thunder Pass', regions: ['Grand Cloud Junction', 'Cloud Harbor', 'Thunder Pass', 'Celestial Heights'],
-      points: [...eastTrunk, v(420, 338, -28), v(680, 330, -210), v(980, 302, -520), v(1320, 330, -880), v(1260, 420, -1280), v(700, 470, -1440), v(0, 440, -1380), v(-660, 400, -1180), v(-1080, 362, -770), v(-1020, 346, -360), v(-680, 339, -110), v(-420, 338, -28), ...westTrunk],
-      landmarks: [{ u: 0.27, name: 'Cloud Harbor' }, { u: 0.5, name: 'Thunder Pass' }, { u: 0.77, name: 'Celestial Gate' }],
-    },
-  ];
-  return definitions.map((definition, index) => {
-    const curve = levelRouteAtStations(definition.points, index);
-    return { ...definition, index, curve, length: curve.getLength() };
+  const laid = world.routes.map((definition, index) => {
+    const curve = levelRouteAtStations([...eastTrunk, ...definition.points.map((point) => v(...point)), ...westTrunk], index);
+    const length = curve.getLength();
+    return { ...definition, index, curve, length, blocks: Math.max(10, Math.round(length / 620)) };
   });
+  world.stations.forEach((station) => {
+    station.u = station.size === 'grand' ? 0 : nearestOnCurve(laid[station.route].curve, station.at, 2400);
+    if (!station.island) return;
+    const [radius, houses, trees, lateral] = station.island;
+    islandDefinitions.push([station.route, station.u, radius, station.biome, houses, trees, station.name.toUpperCase(), lateral]);
+  });
+  return laid;
 }
 
 function trackCantAt(route, u) {
-  const sampleDistance = 0.004;
+  const sampleDistance = 24 / route.length;
   const before = route.curve.getTangentAt(clamp(u - sampleDistance, 0, 1)).normalize();
   const after = route.curve.getTangentAt(clamp(u + sampleDistance, 0, 1)).normalize();
   const signedTurn = new THREE.Vector3().crossVectors(before, after).y;
@@ -220,16 +234,6 @@ function vehicleQuaternion(frame, direction) {
   const localX = frame.right.clone().multiplyScalar(-direction);
   const localZ = frame.tangent.clone().multiplyScalar(-direction);
   return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(localX, frame.up, localZ));
-}
-
-function offsetCurve(route, offset, samples = 420) {
-  const points = [];
-  for (let index = 0; index <= samples; index += 1) {
-    const u = index / samples;
-    const frame = trackFrameAt(route.index, u);
-    points.push(frame.position.addScaledVector(frame.right, offset));
-  }
-  return new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.4);
 }
 
 function poseOnRoute(routeIndex, u, lateral = 0, vertical = 0) {
@@ -288,121 +292,151 @@ function horizontalTrackDistance(x, y, z, verticalWindow = 45, searchRadius = 80
 const cameraOccluders = [];
 function registerOccluder(x, z, radius, bottom, top) { cameraOccluders.push({ x, z, radius, bottom, top }); }
 
-function createTrackDeck(route, samples) {
-  const profile = [[-3.9, -0.52], [3.9, -0.52], [3.9, -1.0], [2.5, -1.95], [-2.5, -1.95], [-3.9, -1.0]];
+// Sweep a cross-section of [right, up] points along precomputed track frames, with hard edges.
+function sweep(frames, profile, tile, material, offset = 0) {
   const vertices = [];
+  const uvs = [];
   const indices = [];
-  for (let index = 0; index <= samples; index += 1) {
-    const frame = trackFrameAt(route.index, index / samples);
-    profile.forEach(([x, y]) => {
-      const point = frame.position.clone().addScaledVector(frame.right, x).addScaledVector(frame.up, y);
-      vertices.push(point.x, point.y, point.z);
+  for (let edge = 0; edge < profile.length - 1; edge += 1) {
+    const [from, to] = [profile[edge], profile[edge + 1]];
+    const girth = Math.hypot(to[0] - from[0], to[1] - from[1]);
+    const base = vertices.length / 3;
+    frames.forEach((frame, index) => {
+      [from, to].forEach(([x, y], end) => {
+        const { position, right, up } = frame;
+        vertices.push(position.x + right.x * (x + offset) + up.x * y, position.y + right.y * (x + offset) + up.y * y, position.z + right.z * (x + offset) + up.z * y);
+        uvs.push(frame.distance / tile, (end * girth) / tile);
+      });
+      if (index < frames.length - 1) { const a = base + index * 2; indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
     });
   }
-  const sides = profile.length;
-  for (let index = 0; index < samples; index += 1) {
-    for (let edge = 0; edge < sides; edge += 1) {
-      const next = (edge + 1) % sides;
-      const a = index * sides + edge;
-      const b = index * sides + next;
-      const c = (index + 1) * sides + next;
-      const d = (index + 1) * sides + edge;
-      indices.push(a, d, b, b, d, c);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.receiveShadow = true;
+  mesh.castShadow = qualityProfiles[state.quality].shadows;
+  return mesh;
+}
+
+const KERB_PROFILE = [[3.35, -0.34], [3.35, -0.12], [3.95, -0.12], [3.95, -1.05], [2.6, -1.95], [-2.6, -1.95], [-3.95, -1.05], [-3.95, -0.12], [-3.35, -0.12], [-3.35, -0.34]];
+const BALLAST_PROFILE = [[-3.35, -0.36], [-2.2, -0.24], [2.2, -0.24], [3.35, -0.36]];
+const RAIL_PROFILE = [[0.14, 0.23], [0.14, 0.08], [0.05, 0.02], [0.05, -0.14], [0.24, -0.2], [-0.24, -0.2], [-0.05, -0.14], [-0.05, 0.02], [-0.14, 0.08], [-0.14, 0.23]];
+
+// Flat-bottomed rail section swept along a curve.
+function createRail(curve, segments) {
+  const profile = RAIL_PROFILE;
+  const vertices = [];
+  const indices = [];
+  const up = new THREE.Vector3(0, 1, 0);
+  for (let index = 0; index <= segments; index += 1) {
+    const point = curve.getPoint(index / segments);
+    const right = new THREE.Vector3().crossVectors(up, curve.getTangent(index / segments)).normalize();
+    profile.forEach(([x, y]) => vertices.push(point.x + right.x * x, point.y + y, point.z + right.z * x));
+    if (index === segments) continue;
+    for (let edge = 0; edge < profile.length; edge += 1) {
+      const next = (edge + 1) % profile.length;
+      const a = index * profile.length;
+      const b = a + profile.length;
+      indices.push(a + edge, a + next, b + edge, a + next, b + next, b + edge);
     }
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  const deck = new THREE.Mesh(geometry, materials.deck);
-  deck.receiveShadow = qualityProfiles[state.quality].shadows;
-  deck.castShadow = qualityProfiles[state.quality].shadows;
-  worldGroups.tracks.add(deck);
-  [-3.9, 3.9].forEach((offset) => {
-    const trimCurve = offsetCurve(route, offset, Math.floor(samples * 0.5));
-    const points = trimCurve.getPoints(samples).map((point, index) => point.addScaledVector(trackFrameAt(route.index, index / samples).up, -0.5));
-    const trim = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), Math.floor(samples * 0.6), 0.16, 3, false), materials.brass);
-    worldGroups.tracks.add(trim);
-  });
+  const rail = new THREE.Mesh(geometry, materials.railTop);
+  rail.receiveShadow = true;
+  rail.castShadow = qualityProfiles[state.quality].shadows;
+  return rail;
 }
 
+const SLEEPER_GAP = 2.4;
+const TRACK_CHUNK = 420;
 function createTrackNetwork() {
-  const profile = qualityProfiles[state.quality];
-  let sleeperCount = 0;
-  routes.forEach((route) => { sleeperCount += Math.ceil(route.length / 6.3); });
-  const sleeperGeometry = new THREE.BoxGeometry(6.4, 0.38, 0.72);
-  const sleeperMesh = new THREE.InstancedMesh(sleeperGeometry, materials.sleeper, sleeperCount);
-  sleeperMesh.receiveShadow = profile.shadows;
+  const { trackStep, shadows } = qualityProfiles[state.quality];
+  const sleeperGeometry = boxGeometry(5.9, 0.34, 0.78, 3);
   const dummy = new THREE.Object3D();
-  let sleeperIndex = 0;
-
+  const railLoop = [...RAIL_PROFILE, RAIL_PROFILE[0]].reverse();
   routes.forEach((route) => {
-    const railSegments = profile.trackSegments;
-    [-2.05, 2.05].forEach((offset) => {
-      const railCurve = offsetCurve(route, offset, Math.floor(railSegments * 0.72));
-      const rail = new THREE.Mesh(new THREE.TubeGeometry(railCurve, railSegments, 0.23, 5, false), materials.railTop);
-      rail.castShadow = profile.shadows;
-      rail.receiveShadow = profile.shadows;
-      worldGroups.tracks.add(rail);
-    });
-    createTrackDeck(route, Math.floor(railSegments * 0.9));
-    const totalSleepers = Math.ceil(route.length / 6.3);
-    for (let index = 0; index < totalSleepers; index += 1) {
-      const u = index / Math.max(1, totalSleepers - 1);
-      const frame = trackFrameAt(route.index, u);
-      dummy.position.copy(frame.position).addScaledVector(frame.up, -0.3);
-      dummy.quaternion.copy(trackQuaternion(frame));
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      sleeperMesh.setMatrixAt(sleeperIndex, dummy.matrix);
-      sleeperIndex += 1;
+    const chunks = Math.ceil(route.length / TRACK_CHUNK);
+    for (let chunk = 0; chunk < chunks; chunk += 1) {
+      const from = (chunk / chunks) * route.length;
+      const to = ((chunk + 1) / chunks) * route.length;
+      const steps = Math.ceil((to - from) / trackStep);
+      const frames = Array.from({ length: steps + 1 }, (_, index) => {
+        const distance = lerp(from, to, index / steps);
+        return { ...trackFrameAt(route.index, distance / route.length), distance };
+      });
+      worldGroups.tracks.add(sweep(frames, KERB_PROFILE, 5, materials.stone), sweep(frames, BALLAST_PROFILE, 4, materials.ballast));
+      const rails = [-2.05, 2.05].map((offset) => sweep(frames, railLoop, 4, materials.railTop, offset));
+      const count = Math.round((to - from) / SLEEPER_GAP);
+      const sleepers = new THREE.InstancedMesh(sleeperGeometry, materials.sleeper, count);
+      sleepers.receiveShadow = shadows;
+      const centre = frames[steps >> 1].position;
+      for (let index = 0; index < count; index += 1) {
+        const frame = trackFrameAt(route.index, (from + (index + 0.5) * ((to - from) / count)) / route.length);
+        dummy.position.copy(frame.position).addScaledVector(frame.up, -0.3).sub(centre);
+        dummy.quaternion.copy(trackQuaternion(frame));
+        dummy.updateMatrix();
+        sleepers.setMatrixAt(index, dummy.matrix);
+      }
+      const lod = new THREE.LOD();
+      lod.position.copy(centre);
+      rails.forEach((rail) => rail.position.sub(centre));
+      const detail = new THREE.Group();
+      detail.add(sleepers, ...rails);
+      lod.addLevel(detail, 0);
+      lod.addLevel(new THREE.Group(), TRACK_CHUNK / 2 + 620);
+      worldGroups.tracks.add(lod);
     }
   });
-  sleeperMesh.instanceMatrix.needsUpdate = true;
-  worldGroups.tracks.add(sleeperMesh);
-  createBridge(0, 0.5, 0.67, 'stone');
-  createBridge(1, 0.47, 0.61, 'steel');
-  createBridge(2, 0.27, 0.48, 'suspension');
+  routes.forEach(createBridges);
+  buildTunnels(routes, trackFrameAt, worldGroups.tracks, state.quality);
   createJunctionDetails();
   createSignals();
 }
 
-function createBridge(routeIndex, fromU, toU, style) {
-  const route = routes[routeIndex];
-  const span = (toU - fromU) * route.length;
-  const bays = Math.max(5, Math.floor(span / 42));
-  for (let index = 0; index <= bays; index += 1) {
-    const u = lerp(fromU, toU, index / bays);
-    const frame = trackFrameAt(routeIndex, u);
-    const position = frame.position.clone().addScaledVector(frame.up, -1.9);
-    const side = frame.right;
-    const height = style === 'stone' ? range(24, 58) : range(50, 120);
-    const supportMaterial = style === 'steel' ? materials.signalPost : style === 'suspension' ? materials.brass : materials.paleStone;
-    if (index % 2 === 0 || style === 'stone') {
-      const support = new THREE.Mesh(new THREE.BoxGeometry(style === 'stone' ? 8 : 2.2, height, style === 'stone' ? 8 : 2.2), supportMaterial);
-      support.position.copy(position).add(new THREE.Vector3(0, -height / 2, 0));
-      support.castShadow = state.quality !== 'low';
-      worldGroups.details.add(support);
-      if (style !== 'stone') {
-        const cross = new THREE.Mesh(new THREE.BoxGeometry(12, 0.8, 0.8), supportMaterial);
-        cross.position.copy(position).add(new THREE.Vector3(0, -height * 0.48, 0));
-        cross.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), side);
-        worldGroups.details.add(cross);
-      }
+// Carry the line on Blender-modelled bays wherever it has no ground beneath it. Bays shear to follow
+// the grade so piers stay plumb.
+function createBridges(route) {
+  const inRange = (ranges, distance) => ranges.some((range) => range.routeIndex === route.index && distance >= range.from && distance <= range.to);
+  const support = (distance) => {
+    const point = route.curve.getPointAt(clamp(distance / route.length, 0, 1));
+    if (Math.hypot(point.x, point.z) < 325) return null;
+    if (islandDefinitions.some(([other, u, radius]) => point.distanceTo(routes[other].curve.getPointAt(u)) < radius * 1.08 + 38)) return null;
+    const land = lands.find((candidate) => Math.abs(point.x - candidate.x) < candidate.radius * 1.18 && Math.abs(point.z - candidate.z) < candidate.radius * 1.18);
+    if (land && terrainHeight(point.x, point.z) !== -Infinity) return inRange(land.spanRanges, distance) ? (land.biome === 'desert' ? 'steel_bay' : 'viaduct_bay') : null;
+    return ['viaduct_bay', 'steel_bay', 'suspension_bay'][route.index];
+  };
+  let run = new THREE.Group();
+  let count = 0;
+  for (let distance = 0; distance < route.length - 42;) {
+    let asset = support(distance + 21);
+    let bay = 42;
+    if (asset === 'suspension_bay') {
+      if (support(distance + 63) === asset && support(distance + 105) === asset) bay = 126; else asset = 'steel_bay';
     }
-    if (style === 'suspension' && index % 3 === 0) {
-      [-1, 1].forEach((direction) => {
-        const tower = new THREE.Mesh(new THREE.BoxGeometry(1.2, 18, 1.2), materials.brass);
-        tower.position.copy(position).addScaledVector(side, direction * 5).add(new THREE.Vector3(0, 8, 0));
-        worldGroups.details.add(tower);
-      });
+    if (asset) {
+      if (count % 12 === 0) { run = new THREE.Group(); worldGroups.details.add(run); }
+      count += 1;
+      const start = route.curve.getPointAt(distance / route.length);
+      const end = route.curve.getPointAt(Math.min(1, (distance + bay) / route.length));
+      const middle = start.clone().add(end).multiplyScalar(0.5);
+      const along = end.clone().sub(start).divideScalar(bay);
+      const flat = new THREE.Vector3(along.x, 0, along.z).normalize();
+      const matrix = new THREE.Matrix4().makeBasis(new THREE.Vector3(flat.z, 0, -flat.x), new THREE.Vector3(0, 1, 0), along).setPosition(middle.x, middle.y - 1.9, middle.z);
+      batch.add(run, asset, matrix, { ironwork: asset === 'suspension_bay' ? '9c5a3c' : route.index === 2 ? '8a4a34' : '3f6f6c' });
     }
+    distance += bay;
   }
 }
 
 function createJunctionDetails() {
   for (let routeIndex = 0; routeIndex < routes.length; routeIndex += 1) {
-    const { position, side } = poseOnRoute(routeIndex, 0.022, 0, 0);
+    const { position, side } = poseOnRoute(routeIndex, 122 / routes[routeIndex].length, 0, 0);
     const leverBase = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.8, 3.2), materials.signalDark);
     leverBase.position.copy(position).addScaledVector(side, 5.2).add(new THREE.Vector3(0, 0.5, 0));
     const lever = new THREE.Mesh(new THREE.BoxGeometry(0.35, 3.8, 0.35), routeIndex === state.pendingRoute ? materials.brass : materials.rail);
@@ -415,22 +449,18 @@ function createJunctionDetails() {
 
 function createSignals() {
   routes.forEach((route) => {
-    const blocks = 10;
+    const { blocks } = route;
     for (let block = 0; block < blocks; block += 1) {
       const u = (block + 0.9) / blocks;
       const { position, tangent } = poseOnRoute(route.index, u, 6.4, 0);
       const signal = new THREE.Group();
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 7, 8), materials.signalPost);
-      post.position.y = 3.5;
-      const head = new THREE.Mesh(new THREE.BoxGeometry(1.4, 3.2, 0.85), materials.signalDark);
-      head.position.y = 6.6;
       const lights = ['redLight', 'yellowLight', 'greenLight'].map((materialName, lightIndex) => {
         const light = new THREE.Mesh(new THREE.SphereGeometry(0.35, 10, 7), materials[materialName]);
         light.position.set(0, 7.55 - lightIndex * 0.95, -0.48);
         signal.add(light);
         return light;
       });
-      signal.add(post, head);
+      signal.add(spawn('signal'));
       signal.position.copy(position);
       signal.rotation.y = Math.atan2(tangent.x, tangent.z);
       signal.userData = { routeIndex: route.index, block, lights, state: 'green' };
@@ -441,40 +471,7 @@ function createSignals() {
 }
 
 function createSkyAndAtmosphere() {
-  skyMaterial = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    uniforms: {
-      topColor: { value: new THREE.Color(0x70bed8) },
-      horizonColor: { value: new THREE.Color(0xcce9e6) },
-      bottomColor: { value: new THREE.Color(0xf1d3ae) },
-      sunColor: { value: new THREE.Color(0xfff3c2) },
-      sunDirection: { value: new THREE.Vector3(-0.5, 0.45, -0.3).normalize() },
-    },
-    vertexShader: `
-      varying vec3 vWorld;
-      void main() {
-        vec4 world = modelMatrix * vec4(position, 1.0);
-        vWorld = normalize(world.xyz - cameraPosition);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 topColor;
-      uniform vec3 horizonColor;
-      uniform vec3 bottomColor;
-      uniform vec3 sunColor;
-      uniform vec3 sunDirection;
-      varying vec3 vWorld;
-      void main() {
-        float h = clamp(vWorld.y * 0.5 + 0.5, 0.0, 1.0);
-        vec3 color = h < 0.5 ? mix(bottomColor, horizonColor, smoothstep(0.0, 1.0, h * 2.0)) : mix(horizonColor, topColor, smoothstep(0.0, 1.0, (h - 0.5) * 2.0));
-        float sunGlow = pow(max(dot(vWorld, sunDirection), 0.0), 96.0) + 0.34 * pow(max(dot(vWorld, sunDirection), 0.0), 8.0);
-        color += sunColor * sunGlow;
-        gl_FragColor = vec4(color, 1.0);
-      }
-    `,
-  });
+  skyMaterial = createSkyMaterial();
   skyDome = new THREE.Group();
   const sky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 18), skyMaterial);
   sky.frustumCulled = false;
@@ -483,29 +480,7 @@ function createSkyAndAtmosphere() {
   skyDome.userData.sky = sky;
   scene.add(skyDome);
 
-  const oceanMaterial = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    uniforms: { time: { value: 0 }, color: { value: new THREE.Color(0xf7f0db) }, opacity: { value: 0.78 } },
-    vertexShader: `varying vec2 vUv; void main(){vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
-    fragmentShader: `
-      varying vec2 vUv; uniform float time; uniform vec3 color; uniform float opacity;
-      float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-      float noise(vec2 p){vec2 i=floor(p);vec2 f=fract(p);f=f*f*(3.0-2.0*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
-      void main(){
-        vec2 p=(vUv-.5)*13.0+vec2(time*.005,time*.002);
-        float n=noise(p)+.55*noise(p*2.1)-.18*length(vUv-.5);
-        float a=smoothstep(.2,.95,n)*opacity;
-        gl_FragColor=vec4(color*(.9+n*.14),a);
-      }
-    `,
-  });
-  cloudOcean = new THREE.Mesh(new THREE.PlaneGeometry(6800, 6800), oceanMaterial);
-  cloudOcean.rotation.x = -Math.PI / 2;
-  cloudOcean.position.y = 72;
-  cloudOcean.renderOrder = -2;
-  worldGroups.clouds.add(cloudOcean);
+  worldGroups.clouds.add(createCloudFloor());
 
   const starCount = state.quality === 'low' ? 280 : 700;
   const starPositions = new Float32Array(starCount * 3);
@@ -519,145 +494,51 @@ function createSkyAndAtmosphere() {
   }
   const starGeometry = new THREE.BufferGeometry();
   starGeometry.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
-  starField = new THREE.Points(starGeometry, new THREE.PointsMaterial({ color: 0xfff1c1, size: 1.6, transparent: true, opacity: 0, depthWrite: false, sizeAttenuation: false, fog: false }));
+  starField = new THREE.Points(starGeometry, new THREE.PointsMaterial({ color: 0xfff1c1, size: 1.9, transparent: true, opacity: 0, depthWrite: false, sizeAttenuation: false, fog: false }));
   starField.frustumCulled = false;
   starField.renderOrder = -9;
   skyDome.add(starField);
-  createCloudBanks();
 }
 
-function createCloudBanks() {
-  const count = qualityProfiles[state.quality].cloudLobes;
-  const geometry = new THREE.IcosahedronGeometry(1, state.quality === 'high' ? 2 : 1);
-  // Painterly vertical gradient: bright crowns, cool lavender bellies (tinted further by time of day).
-  const positions = geometry.attributes.position;
-  const colors = new Float32Array(positions.count * 3);
-  const crown = new THREE.Color(0xffffff);
-  const belly = new THREE.Color(0xb9aac4);
-  const mixed = new THREE.Color();
-  for (let index = 0; index < positions.count; index += 1) {
-    mixed.copy(belly).lerp(crown, smoothstep(-0.7, 0.55, positions.getY(index)));
-    colors.set([mixed.r, mixed.g, mixed.b], index * 3);
-  }
-  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const cloudMaterial = new THREE.MeshLambertMaterial({ color: 0xfff6ea, emissive: 0xffe2c4, emissiveIntensity: 1, vertexColors: true });
-  cloudInstances = new THREE.InstancedMesh(geometry, cloudMaterial, count);
-  const dummy = new THREE.Object3D();
-  const clusterCenters = [];
-  const heroBanks = [
-    new THREE.Vector3(-850, 520, -1450), new THREE.Vector3(1180, 640, -1050),
-    new THREE.Vector3(-1550, 410, 620), new THREE.Vector3(1450, 760, 780),
-  ];
-  const clusterCount = Math.ceil(count / 7);
-  for (let cluster = 0; cluster < clusterCount; cluster += 1) {
-    const layer = cluster % 3;
-    clusterCenters.push(heroBanks[cluster]?.clone() || new THREE.Vector3(range(-2800, 2800), [92, 330, 760][layer] + range(-70, 70), range(-2800, 2800)));
-  }
-  for (let index = 0; index < count; index += 1) {
-    const clusterIndex = Math.floor(index / 7) % clusterCenters.length;
-    const cluster = clusterCenters[clusterIndex];
-    const layer = clusterIndex % 3;
-    const hero = clusterIndex < heroBanks.length;
-    const size = hero ? range(55, 112) : layer === 0 ? range(38, 88) : layer === 1 ? range(30, 74) : range(20, 52);
-    const lobe = index % 7;
-    dummy.position.copy(cluster).add(new THREE.Vector3(range(-135, 135), lobe > 3 ? range(12, 72) : range(-24, 22), range(-78, 78)));
-    dummy.scale.set(size * range(1.25, 2.2), size * (lobe > 3 ? range(0.55, 0.92) : range(0.3, 0.58)), size * range(0.9, 1.5));
-    dummy.rotation.y = range(0, Math.PI);
-    dummy.updateMatrix();
-    cloudInstances.setMatrixAt(index, dummy.matrix);
-  }
-  cloudInstances.instanceMatrix.needsUpdate = true;
-  cloudInstances.frustumCulled = false;
-  worldGroups.clouds.add(cloudInstances);
-}
-
-function createIslandGeometry(radius, depth, segments = 14) {
-  // Ring 0–1 form the grass crown (cap + overhanging lip); rings 2+ form the tapered rock body.
-  const vertices = [];
-  const indices = [];
-  const ringDefinitions = [
-    { y: 0, radius: 1 }, { y: -2.2, radius: 1.045 }, { y: -depth * 0.12, radius: 1.0 }, { y: -depth * 0.38, radius: 0.72 },
-    { y: -depth * 0.72, radius: 0.4 }, { y: -depth, radius: 0.08 },
-  ];
-  const jitter = Array.from({ length: segments }, () => range(0.86, 1.12));
-  const squash = range(0.93, 1.05);
-  ringDefinitions.forEach((ring, ringIndex) => {
-    for (let segment = 0; segment < segments; segment += 1) {
-      const angle = (segment / segments) * Math.PI * 2;
-      const ringJitter = jitter[segment] * (1 + Math.sin(segment * 2.7 + ringIndex) * (ringIndex > 1 ? 0.06 : 0.015));
-      const wobble = ringIndex > 1 ? Math.sin(segment * 1.9 + ringIndex) * depth * 0.03 : 0;
-      vertices.push(Math.cos(angle) * radius * ring.radius * ringJitter, ring.y + wobble, Math.sin(angle) * radius * ring.radius * ringJitter * squash);
-    }
-  });
-  const centerIndex = vertices.length / 3;
-  vertices.push(0, 0.9, 0);
-  for (let segment = 0; segment < segments; segment += 1) {
-    indices.push(centerIndex, (segment + 1) % segments, segment);
-  }
-  const ringIndices = (ring) => {
-    for (let segment = 0; segment < segments; segment += 1) {
-      const next = (segment + 1) % segments;
-      const a = ring * segments + segment;
-      const b = ring * segments + next;
-      const c = (ring + 1) * segments + next;
-      const d = (ring + 1) * segments + segment;
-      indices.push(a, b, d, b, c, d);
-    }
-  };
-  ringIndices(0);
-  const grassCount = indices.length;
-  for (let ring = 1; ring < ringDefinitions.length - 1; ring += 1) ringIndices(ring);
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-  geometry.setIndex(indices);
-  geometry.addGroup(0, grassCount, 1);
-  geometry.addGroup(grassCount, indices.length - grassCount, 0);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-function createHouse(scale = 1, roofColor = 'terracotta', elaborate = false) {
-  const house = new THREE.Group();
-  const width = range(11, 18) * scale;
-  const depth = range(9, 14) * scale;
-  const height = range(10, 17) * scale;
-  const walls = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), random() > 0.32 ? materials.plaster : materials.plasterWarm);
-  walls.position.y = height / 2;
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(Math.max(width, depth) * 0.72, height * 0.42, 4), materials[roofColor]);
-  roof.position.y = height * 1.12;
-  roof.rotation.y = Math.PI / 4;
-  const door = new THREE.Mesh(new THREE.BoxGeometry(width * 0.2, height * 0.42, 0.3), materials.darkWood);
-  door.position.set(width * 0.18, height * 0.21, depth * 0.51);
-  const foundation = new THREE.Mesh(new THREE.BoxGeometry(width * 1.08, height * 0.16, depth * 1.08), materials.paleStone);
-  foundation.position.y = height * 0.08;
-  house.add(foundation, walls, roof, door);
-  [-0.24, 0.24].forEach((x) => {
-    const windowMesh = new THREE.Mesh(new THREE.BoxGeometry(width * 0.16, height * 0.2, 0.28), materials.window);
-    windowMesh.position.set(width * x, height * 0.62, depth * 0.515);
-    house.add(windowMesh);
-  });
-  const chimney = new THREE.Mesh(new THREE.BoxGeometry(width * 0.11, height * 0.48, width * 0.11), materials.darkWood);
-  chimney.position.set(-width * 0.25, height * 1.12, 0);
-  house.add(chimney);
-  [-1, 1].forEach((side) => {
-    const cornerPost = new THREE.Mesh(new THREE.BoxGeometry(width * 0.055, height * 0.82, depth * 0.055), materials.darkWood);
-    cornerPost.position.set(side * width * 0.46, height * 0.47, depth * 0.51);
-    house.add(cornerPost);
-  });
-  if (elaborate) {
-    const balcony = new THREE.Mesh(new THREE.BoxGeometry(width * 0.62, 0.55, depth * 0.28), materials.darkWood);
-    balcony.position.set(0, height * 0.72, depth * 0.62);
-    const awning = new THREE.Mesh(new THREE.BoxGeometry(width * 0.7, 0.5, depth * 0.38), materials.teal);
-    awning.position.set(0, height * 0.92, depth * 0.66);
-    awning.rotation.x = -0.18;
-    house.add(balcony, awning);
-  }
-  house.traverse((child) => { if (child.isMesh) { child.castShadow = state.quality !== 'low'; child.receiveShadow = true; } });
-  return house;
+function createClouds() {
+  cloudField = new CloudField(qualityProfiles[state.quality].clouds, range, horizontalTrackDistance);
+  steam = new Steam(state.quality === 'low' ? 26 : 60);
+  worldGroups.clouds.add(cloudField.mesh, steam.mesh);
 }
 
 const treePlacements = [];
-function addTreePlacement(position, scale, type = 'leaf') { treePlacements.push({ position: position.clone(), scale, type }); }
+function addTreePlacement(parent, position, scale, type = 'leaf') { treePlacements.push({ parent, position: position.clone(), scale, type }); }
+
+const BIOME_TURF = { meadow: 0xffffff, garden: 0xe4ffd8, mango: 0xffe0a0, pine: 0xb8d8b0, frost: 0xf4faff, storm: 0xb4c4b8 };
+const BIOME_BLADE = { meadow: '8fb84c', garden: '86bb52', mango: 'c9b04e', pine: '6f9a50', frost: 'dfe9e4', storm: '7c9268' };
+
+// Grass tufts, flowers, shrubs and boulders, densest beside the railway where the cameras travel.
+function scatterGroundCover(group, position, radius, biome, detailed) {
+  const density = qualityProfiles[state.quality].grass;
+  const hub = radius > 200;
+  const blade = { blade: BIOME_BLADE[biome] };
+  const tufts = Math.floor((detailed ? (hub ? 5200 : 1500) : 120) * density);
+  for (let index = 0; index < tufts; index += 1) {
+    const angle = range(0, Math.PI * 2);
+    const distance = Math.sqrt(random()) * radius * 0.88;
+    const x = Math.cos(angle) * distance;
+    const z = Math.sin(angle) * distance;
+    const track = horizontalTrackDistance(position.x + x, position.y + 4, position.z + z, 45, 70);
+    if (track < 5.2 || random() > Math.exp(-(track - 5) / 26) + 0.12) continue;
+    const kind = biome === 'frost' ? 0 : random() < 0.17 ? 1 : random() < 0.18 ? 2 : 0;
+    const scale = range(0.8, 1.7);
+    batch.add(group, `tuft_${kind}`, placement(x, TURF, z, range(0, 6.28), scale), kind === 1 ? { ...blade, flowerA: ['ee7f78', 'f2a7c3', 'f0b44c'][islandRecords.length % 3] } : blade, { range: 230, shadow: false });
+  }
+  const shrubs = Math.floor((detailed ? (hub ? 90 : 26) : 5) * (0.35 + density * 0.65));
+  for (let index = 0; index < shrubs; index += 1) {
+    const local = islandPlacement(position, radius, 0.1, 0.92, 7.5);
+    if (!local) continue;
+    const rocky = index % 3 === 0;
+    const matrix = placement(local.x, TURF, local.z, range(0, 6.28), range(0.7, rocky ? 1.9 : 1.6));
+    const leaf = biome === 'mango' ? 'c79a45' : biome === 'frost' ? 'a9c4b4' : biome === 'pine' ? '5f8c4e' : '77a845';
+    batch.add(group, rocky ? `rock_${index % 2}` : `bush_${index % 2}`, matrix, rocky ? {} : { leaves: leaf, leafcore: '4c7a33' }, { range: 700 });
+  }
+}
 
 function islandPlacement(position, radius, minimumRadius, maximumRadius, clearance) {
   for (let attempt = 0; attempt < 24; attempt += 1) {
@@ -714,53 +595,32 @@ function createFloatingIsland(options) {
   const group = new THREE.Group();
   group.position.copy(position);
   islandRecords.push({ x: position.x, y: position.y, z: position.z, radius, depth, landmark, biome, hub: Boolean(options.hub) });
-  const rockMaterial = biome === 'frost' ? materials.rockCold : biome === 'mango' ? materials.rockWarm : materials.rock;
-  const grassMaterial = biome === 'frost' ? materials.frostGrass : biome === 'mango' ? materials.mangoGrass : biome === 'storm' ? materials.stormGrass : biome === 'garden' ? materials.gardenGrass : materials.grass;
-  const rock = new THREE.Mesh(createIslandGeometry(radius, depth, radius > 200 ? 28 : radius > 110 ? 20 : 15), [rockMaterial, grassMaterial]);
-  rock.castShadow = state.quality !== 'low';
-  rock.receiveShadow = true;
-  group.add(rock);
+  const ground = groundMaterial(BIOME_TURF[biome], biome === 'frost' ? 0xd8e4ee : biome === 'mango' ? 0xf6d7b4 : biome === 'storm' ? 0xb4bcc4 : 0xffffff);
+  const variant = options.hub ? 'island_hub' : `island_${islandRecords.length % 3}`;
+  const terrain = spawn(variant, { ground });
+  terrain.scale.set(radius, depth * 0.95, radius);
+  terrain.position.y = TURF;
+  terrain.rotation.y = range(0, Math.PI * 2);
+  group.add(terrain);
+  worldGroups.islands.add(group);
 
-  if (radius > 70) {
-    const spikeCount = state.quality === 'low' ? 3 : Math.min(7, Math.round(radius / 28));
-    for (let index = 0; index < spikeCount; index += 1) {
-      const spikeHeight = depth * range(0.18, 0.48);
-      const spike = new THREE.Mesh(new THREE.ConeGeometry(radius * range(0.035, 0.075), spikeHeight, 7), rockMaterial);
-      const angle = range(0, Math.PI * 2);
-      const distance = range(radius * 0.2, radius * 0.72);
-      spike.position.set(Math.cos(angle) * distance, -depth * range(0.32, 0.64), Math.sin(angle) * distance);
-      spike.rotation.z = range(-0.16, 0.16);
-      group.add(spike);
-    }
-  }
-
+  const roofs = biome === 'frost' ? ['4a6d8c', '5b6f86'] : biome === 'mango' ? ['c9703a', 'a8523a'] : ['c8603c', '3f8784', 'b5533c'];
   for (let index = 0; index < houses; index += 1) {
-    const local = islandPlacement(position, radius, 0.18, 0.62, 24);
+    const local = islandPlacement(position, radius, 0.2, 0.66, 24);
     if (!local) continue;
-    const roofColor = biome === 'frost' ? 'navy' : index % 2 ? 'teal' : 'terracotta';
-    const house = createHouse(radius > 120 ? 1.18 : 0.8, roofColor, index === 0);
-    house.position.copy(local).setY(0.8);
-    house.rotation.y = -Math.atan2(local.z, local.x) + Math.PI * 0.5;
-    group.add(house);
-    registerOccluder(position.x + local.x, position.z + local.z, (radius > 120 ? 13 : 9), position.y, position.y + 30);
+    const scale = (radius > 120 ? 1.1 : 0.82) * range(0.9, 1.08);
+    const yaw = -Math.atan2(local.z, local.x) - Math.PI * 0.5 + range(-0.5, 0.5);
+    batch.add(group, `house_${(index + islandRecords.length) % 3}`, placement(local.x, TURF - 0.1, local.z, yaw, scale), { roof: roofs[index % roofs.length], plaster: ['fff2dc', 'f7d9b0', 'f1d3c4'][index % 3] }, { range: 1900 });
+    registerOccluder(position.x + local.x, position.z + local.z, (radius > 120 ? 13 : 9), position.y, position.y + 24);
   }
   for (let index = 0; index < trees; index += 1) {
-    const local = islandPlacement(position, radius, 0.06, 0.78, 9);
+    const local = islandPlacement(position, radius, 0.06, 0.86, 9);
     if (!local) continue;
-    const worldPosition = local.add(position);
-    const treeType = biome === 'frost' || biome === 'pine' ? 'pine' : biome === 'mango' ? 'gold' : 'leaf';
-    addTreePlacement(worldPosition, range(0.72, 1.45) * (radius > 120 ? 1.25 : 1), treeType);
+    const treeType = biome === 'frost' || biome === 'pine' ? 'pine' : biome === 'mango' ? 'gold' : biome === 'garden' && index % 4 === 0 ? 'blossom' : 'leaf';
+    addTreePlacement(group, local.setY(TURF), range(0.62, 1.15) * (radius > 120 ? 1.15 : 1), treeType);
   }
-  if (biome === 'garden') {
-    for (let index = 0; index < 18; index += 1) {
-      const flower = new THREE.Mesh(new THREE.SphereGeometry(range(0.7, 1.5), 6, 4), colorMaterial(index % 3 ? 0xe78378 : 0xf3d376, { flatShading: true }));
-      flower.position.set(range(-radius * 0.7, radius * 0.7), 1.6, range(-radius * 0.7, radius * 0.7));
-      if (horizontalTrackDistance(position.x + flower.position.x, position.y + 6, position.z + flower.position.z) < 7) continue;
-      group.add(flower);
-    }
-  }
+  scatterGroundCover(group, position, radius, biome, Boolean(landmark || options.hub));
   if (landmark) group.add(createLabelSprite(landmark, Math.max(18, radius * 0.25), new THREE.Vector3(0, 28, 0)));
-  worldGroups.islands.add(group);
   return group;
 }
 
@@ -790,42 +650,26 @@ function createLabelSprite(text, width, position) {
 }
 
 function createVegetationInstances() {
-  const limit = Math.min(treePlacements.length, qualityProfiles[state.quality].treeLimit);
-  const trunkGeometry = new THREE.CylinderGeometry(0.65, 1.15, 7, 6);
-  const leafGeometry = new THREE.ConeGeometry(4.8, 12, 7);
-  const trunkMesh = new THREE.InstancedMesh(trunkGeometry, materials.treeTrunk, limit);
-  const pineMesh = new THREE.InstancedMesh(leafGeometry, materials.pine, limit);
-  const leafMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(4.2, 7, 5), materials.leaf, limit);
-  const goldMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(4.5, 7, 5), materials.leafGold, limit);
-  const dummy = new THREE.Object3D();
-  let pineCount = 0;
-  let leafCount = 0;
-  let goldCount = 0;
-  for (let index = 0; index < limit; index += 1) {
-    const placement = treePlacements[index];
-    dummy.position.copy(placement.position).add(new THREE.Vector3(0, 3.5 * placement.scale, 0));
-    dummy.scale.setScalar(placement.scale);
-    dummy.rotation.y = range(0, Math.PI * 2);
-    dummy.updateMatrix();
-    trunkMesh.setMatrixAt(index, dummy.matrix);
-    dummy.position.y += 6.5 * placement.scale;
-    dummy.updateMatrix();
-    if (placement.type === 'pine') { pineMesh.setMatrixAt(pineCount, dummy.matrix); pineCount += 1; }
-    else if (placement.type === 'gold') { goldMesh.setMatrixAt(goldCount, dummy.matrix); goldCount += 1; }
-    else { leafMesh.setMatrixAt(leafCount, dummy.matrix); leafCount += 1; }
-  }
-  trunkMesh.count = limit;
-  pineMesh.count = pineCount;
-  leafMesh.count = leafCount;
-  goldMesh.count = goldCount;
-  [trunkMesh, pineMesh, leafMesh, goldMesh].forEach((mesh) => { mesh.instanceMatrix.needsUpdate = true; mesh.castShadow = state.quality !== 'low'; worldGroups.vegetation.add(mesh); });
+  const palettes = {
+    leaf: [{ leaves: '86b548', leafcore: '456f2e' }, { leaves: '9fbf4e', leafcore: '557a30' }, { leaves: '6fa34c', leafcore: '3f6b34' }],
+    gold: [{ leaves: 'e8a33e', leafcore: '96602a' }, { leaves: 'dd7f3b', leafcore: '8a4a28' }],
+    blossom: [{ leaves: 'f6b7c4', leafcore: 'b06f7c' }],
+    pine: [{ needles: '5d9672', leafcore: '2f5a44' }, { needles: '6d9f6a', leafcore: '365f3c' }],
+  };
+  treePlacements.slice(0, qualityProfiles[state.quality].treeLimit).forEach(({ parent, position, scale, type }, index) => {
+    const options = palettes[type];
+    const pine = type === 'pine';
+    batch.add(parent, pine ? 'pine_0' : `tree_${index % 2}`, placement(position.x, position.y, position.z, range(0, 6.28), scale, scale * range(0.88, 1.16), scale), options[index % options.length], { far: pine ? 'pine_far' : 'tree_far', range: state.quality === 'high' ? 260 : state.quality === 'medium' ? 150 : 40 });
+  });
 }
 
-function makeWaterfall(position, height = 120, width = 13) {
-  const geometry = new THREE.PlaneGeometry(width, height, 1, 12);
-  const waterfall = new THREE.Mesh(geometry, materials.water);
-  waterfall.position.copy(position).add(new THREE.Vector3(0, -height * 0.48, 0));
-  waterfall.renderOrder = 1;
+function makeWaterfall(pose, radius) {
+  const outward = pose.side.clone().setY(0).normalize();
+  const lip = pose.position.clone().addScaledVector(outward, radius * 0.93);
+  if (horizontalTrackDistance(lip.x, pose.position.y + 3, lip.z, 60, 80) < 22) outward.negate();
+  const waterfall = createWaterfall(radius * 0.42, radius * 1.7, radius * 0.1);
+  waterfall.position.copy(pose.position).addScaledVector(outward, radius * 0.99);
+  waterfall.rotation.y = Math.atan2(-outward.z, outward.x);
   worldGroups.details.add(waterfall);
 }
 
@@ -841,10 +685,10 @@ function createLandTrackBeds(definitions) {
       patches.push(trackFrameAt(routeIndex, patchU));
     }
   });
-  const bed = new THREE.InstancedMesh(new THREE.BoxGeometry(6.9, 0.68, 5.7), materials.ballast, patches.length);
+  const bed = new THREE.InstancedMesh(boxGeometry(8.6, 1.5, 5.9, 4), materials.ballast, patches.length);
   const dummy = new THREE.Object3D();
   patches.forEach((frame, index) => {
-    dummy.position.copy(frame.position).addScaledVector(frame.up, -0.69);
+    dummy.position.copy(frame.position).addScaledVector(frame.up, -1.14);
     dummy.quaternion.copy(trackQuaternion(frame));
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
@@ -860,59 +704,47 @@ function createStation(routeIndex, u, name, size = 'small', biome = 'meadow') {
   const trackFrame = trackFrameAt(routeIndex, u);
   const station = new THREE.Group();
   const platformLength = size === 'grand' ? 150 : 52;
-  const platform = new THREE.Mesh(new THREE.BoxGeometry(size === 'grand' ? 30 : 14, 1.3, platformLength), materials.paleStone);
-  const platformOffset = size === 'grand' ? -18 : -8;
-  platform.position.copy(trackFrame.position).addScaledVector(trackFrame.right, platformOffset).addScaledVector(trackFrame.up, -0.42);
+  const platformWidth = size === 'grand' ? 30 : 14;
+  const platform = spawn(size === 'grand' ? 'platform_grand' : 'platform_small');
+  const platformOffset = size === 'grand' ? -18.4 : -10.2;
+  platform.position.copy(trackFrame.position).addScaledVector(trackFrame.right, platformOffset).addScaledVector(trackFrame.up, 0.62);
   platform.quaternion.copy(trackQuaternion(trackFrame));
-  platform.receiveShadow = true;
+  const plinth = new THREE.Mesh(boxGeometry(platformWidth - 0.3, 2.4, platformLength - 0.3, 5), materials.stone);
+  plinth.position.y = -2.3;
+  platform.add(plinth);
   worldGroups.buildings.add(platform);
+  platform.updateMatrixWorld(true);
+  const furnish = (name, x, z, yaw = 0, scale = 1, tints = {}) => batch.add(worldGroups.buildings, name, platform.matrixWorld.clone().multiply(placement(x, 0, z, yaw, scale)), tints);
+  const back = -platformWidth * 0.38;
+  for (let index = 0; index < (size === 'grand' ? 8 : 3); index += 1) {
+    const z = ((index + 0.5) / (size === 'grand' ? 8 : 3) - 0.5) * platformLength * 0.86;
+    furnish('bench', back + 0.4, z + 3.2, Math.PI / 2, 1.05);
+    furnish('planter', back, z - 1.6, Math.PI / 2, 0.95);
+    if (index % 2 === 0) furnish(index % 4 ? 'crates' : 'luggage', back + (size === 'grand' ? 6 : 1.6), z - 5.4, range(-0.5, 0.5) + (index % 4 ? 0 : 1.2), 0.9);
+  }
   platformRecords.push({
     center: platform.position.clone(), tangent: trackFrame.tangent.clone().setY(0).normalize(), toward: trackFrame.right.clone().setY(0).normalize(),
-    length: platformLength, width: size === 'grand' ? 30 : 14, top: platform.position.y + 0.65, grand: size === 'grand',
+    length: platformLength, width: platformWidth, top: platform.position.y, grand: size === 'grand',
   });
   // Station local +X points away from the platform towards the track; buildings sit on the far (negative) side.
-  const building = createHouse(size === 'grand' ? 1.45 : 0.86, biome === 'frost' ? 'navy' : 'teal', true);
-  const buildingX = size === 'grand' ? -34 : -15;
-  building.position.set(buildingX, 1, size === 'grand' ? 18 : 0);
+  const buildingX = size === 'grand' ? -29 : -14.6;
+  const roof = { frost: 'eef4fb', mango: 'c9703a', storm: '5d6f7c', pine: '3f7a5c', beach: '3f9fb5', desert: 'b8583a' }[biome] || '3f8784';
+  const building = spawn('station_house', { roof, ironwork: '3f6f6c' });
+  building.scale.setScalar(size === 'grand' ? 1.45 : 1);
+  building.position.set(buildingX, 0, size === 'grand' ? 22 : 0);
   building.rotation.y = Math.PI / 2;
   station.add(building);
   if (size === 'grand') {
-    // Glass train shed spanning both platforms and both platform tracks.
-    const shedCenter = 14;
-    const shedHalfWidth = 31;
-    const canopy = new THREE.Mesh(new THREE.CylinderGeometry(shedHalfWidth, shedHalfWidth, 108, 18, 1, true, -Math.PI / 2, Math.PI), materials.glass);
-    canopy.rotation.x = -Math.PI / 2;
-    canopy.scale.set(1, 1, 0.42);
-    canopy.position.set(shedCenter, 15, 0);
-    station.add(canopy);
-    for (let index = -4; index <= 4; index += 1) {
-      const z = index * 13;
-      const rib = new THREE.Mesh(new THREE.TorusGeometry(shedHalfWidth, 0.42, 6, 22, Math.PI), materials.brass);
-      rib.scale.y = 0.42;
-      rib.position.set(shedCenter, 15, z);
-      station.add(rib);
-      [-1, 1].forEach((sideSign) => {
-        const column = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.75, 15, 8), materials.brass);
-        column.position.set(shedCenter + sideSign * shedHalfWidth, 7.5, z);
-        station.add(column);
-      });
-    }
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(7.5, 9.5, 58, 8), materials.plaster);
-    tower.position.set(-40, 29, -34);
-    const towerRoof = new THREE.Mesh(new THREE.ConeGeometry(11, 17, 8), materials.terracotta);
-    towerRoof.position.set(-40, 66.5, -34);
-    const clockFace = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.2, 0.7, 24), materials.enamelCream);
-    clockFace.rotation.z = Math.PI / 2;
-    clockFace.position.set(-30.6, 47, -34);
-    const clockRim = new THREE.Mesh(new THREE.TorusGeometry(5.3, 0.38, 6, 24), materials.brass);
-    clockRim.rotation.y = Math.PI / 2;
-    clockRim.position.copy(clockFace.position);
-    station.add(tower, towerRoof, clockFace, clockRim);
+    // Iron-and-glass train shed spanning both platforms and both platform tracks.
+    const shed = spawn('train_shed', { roof: '3f8784' });
+    shed.position.x = 14;
+    const tower = spawn('clock_tower', { roof: 'c8603c' });
+    tower.position.set(-40, 0, -34);
+    station.add(shed, tower);
   }
-  station.add(createLabelSprite(name, size === 'grand' ? 42 : 24, new THREE.Vector3(size === 'grand' ? -8 : -6, size === 'grand' ? 36 : 15, -platformLength * 0.3)));
-  station.position.copy(position).addScaledVector(side, platformOffset).add(new THREE.Vector3(0, -1.15, 0));
+  station.add(createLabelSprite(name, size === 'grand' ? 42 : 24, new THREE.Vector3(size === 'grand' ? 14 : -6, size === 'grand' ? 42 : 21, size === 'grand' ? -52 : 0)));
+  station.position.copy(position).addScaledVector(side, platformOffset).add(new THREE.Vector3(0, -1.5, 0));
   station.rotation.y = Math.atan2(tangent.x, tangent.z);
-  station.traverse((child) => { if (child.isMesh) { child.castShadow = state.quality !== 'low'; child.receiveShadow = true; } });
   worldGroups.buildings.add(station);
   station.updateMatrixWorld(true);
   const buildingWorld = station.localToWorld(new THREE.Vector3(buildingX, 0, building.position.z));
@@ -922,14 +754,14 @@ function createStation(routeIndex, u, name, size = 'small', biome = 'meadow') {
     registerOccluder(towerWorld.x, towerWorld.z, 11, towerWorld.y, towerWorld.y + 76);
   }
   // Keep houses and trees off the platforms, forecourt and (for the hub) the second platform road.
-  const keepOutColumns = size === 'grand' ? [-34, -18, 0, 18, 30, 40] : [-15, 0];
+  const keepOutColumns = size === 'grand' ? [-34, -18, 0, 18, 30, 40] : [-17, -8, 0];
   const keepOut = [];
   keepOutColumns.forEach((x) => {
     for (let z = -platformLength * 0.6; z <= platformLength * 0.6; z += 12) keepOut.push(station.localToWorld(new THREE.Vector3(x, 1.15, z)));
   });
   addTrackIndexPoints(keepOut);
   if (size === 'grand') createHubPlatformRoad();
-  const record = { routeIndex, u, name, position: position.clone(), biome };
+  const record = { routeIndex, u, name, position: position.clone(), tangent: tangent.clone().setY(0).normalize(), side: side.clone(), biome };
   stations.push(record);
   return record;
 }
@@ -951,11 +783,11 @@ function createHubPlatformRoad() {
       const tangent = curve.getTangentAt(index / segments);
       return point.clone().addScaledVector(new THREE.Vector3().crossVectors(up, tangent).normalize(), offset);
     });
-    worldGroups.tracks.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), segments, 0.23, 5, false), materials.railTop));
+    worldGroups.tracks.add(createRail(new THREE.CatmullRomCurve3(points), segments));
   });
-  const sleeperCount = Math.ceil(length / 6.3);
-  const sleepers = new THREE.InstancedMesh(new THREE.BoxGeometry(6.4, 0.38, 0.72), materials.sleeper, sleeperCount);
-  const ballast = new THREE.InstancedMesh(new THREE.BoxGeometry(6.9, 1.6, 6.6), materials.ballast, sleeperCount);
+  const sleeperCount = Math.ceil(length / SLEEPER_GAP);
+  const sleepers = new THREE.InstancedMesh(boxGeometry(5.9, 0.34, 0.78, 3), materials.sleeper, sleeperCount);
+  const ballast = new THREE.InstancedMesh(boxGeometry(7.6, 1.6, 2.6, 4), materials.ballast, sleeperCount);
   const dummy = new THREE.Object3D();
   for (let index = 0; index < sleeperCount; index += 1) {
     const t = index / (sleeperCount - 1);
@@ -965,7 +797,7 @@ function createHubPlatformRoad() {
     dummy.rotation.set(0, Math.atan2(tangent.x, tangent.z), 0);
     dummy.updateMatrix();
     sleepers.setMatrixAt(index, dummy.matrix);
-    dummy.position.y = point.y - 1.15;
+    dummy.position.y = point.y - 1.18;
     dummy.updateMatrix();
     ballast.setMatrixAt(index, dummy.matrix);
   }
@@ -974,18 +806,17 @@ function createHubPlatformRoad() {
   worldGroups.tracks.add(sleepers, ballast);
   addTrackIndexPoints(curve.getSpacedPoints(60));
 
-  const islandPlatform = new THREE.Mesh(new THREE.BoxGeometry(150, 1.3, 9), materials.paleStone);
-  islandPlatform.position.set(0, y - 0.42, lateral - 8.6);
-  islandPlatform.receiveShadow = true;
+  const islandPlatform = spawn('platform_island');
+  islandPlatform.position.set(0, y + 0.62, lateral - 8.3);
+  islandPlatform.rotation.y = Math.PI / 2;
+  const plinth = new THREE.Mesh(boxGeometry(8.7, 2.4, 149.7, 5), materials.stone);
+  plinth.position.y = -2.3;
+  islandPlatform.add(plinth);
   worldGroups.buildings.add(islandPlatform);
-  platformRecords.push({ center: islandPlatform.position.clone(), tangent: new THREE.Vector3(1, 0, 0), toward: new THREE.Vector3(0, 0, 1), length: 150, width: 9, top: islandPlatform.position.y + 0.65, grand: true });
-  [-45, 0, 45].forEach((x) => {
-    const bench = new THREE.Mesh(new THREE.BoxGeometry(5, 0.9, 1.2), materials.darkWood);
-    bench.position.set(x, y + 0.7, lateral - 10.5);
-    worldGroups.buildings.add(bench);
-  });
+  platformRecords.push({ center: islandPlatform.position.clone(), tangent: new THREE.Vector3(1, 0, 0), toward: new THREE.Vector3(0, 0, 1), length: 150, width: 9, top: islandPlatform.position.y, grand: true });
+  [-60, -36, -12, 12, 36, 60].forEach((x, index) => batch.add(worldGroups.buildings, index % 3 === 1 ? 'planter' : 'bench', placement(x, y + 0.62, lateral - 10.6)));
 
-  const parkedConfig = { type: 'streamline', color: 'teal', accent: 'brass', cars: 2 };
+  const parkedConfig = { type: 'streamline', livery: { paint: '2f8583', band: 'f3e6c4', roofpaint: '23595c', trim: 'd8a24a' }, cars: 2 };
   const parked = [createLocomotive(parkedConfig), createPassengerCar(parkedConfig, 0), createPassengerCar(parkedConfig, 1)];
   parked.forEach((part, index) => {
     part.position.set(42 - (index === 0 ? 0 : 16.2 + (index - 1) * 14.8), y + 0.26, lateral);
@@ -995,22 +826,24 @@ function createHubPlatformRoad() {
 }
 
 function createWorldRegions() {
-  const stationDefinitions = [
-    [0, 0, 'Grand Cloud Junction', 'grand', 'meadow'], [0, 0.26, 'Sunset Orchard', 'small', 'meadow'],
-    [0, 0.49, 'Folded Gardens', 'small', 'garden'], [0, 0.73, 'Mango Tide', 'small', 'mango'],
-    [1, 0.19, 'Cloud Harbor', 'small', 'meadow'], [1, 0.43, 'Pinewatch', 'small', 'pine'],
-    [1, 0.65, 'Frost Crown', 'small', 'frost'], [2, 0.5, 'Thunder Pass', 'small', 'storm'],
-    [2, 0.77, 'Celestial Gate', 'small', 'meadow'],
-  ];
+  const stationDefinitions = world.stations.map((station) => [station.route, station.u, station.name, station.size || 'small', station.biome]);
   // Ballast across the hub: the shared main line plus each route's throat out to the island edge.
   const junctionBeds = routes.flatMap((route) => [[route.index, 150 / route.length, '', 'grand'], [route.index, 1 - 150 / route.length, '', 'grand']]);
   createLandTrackBeds([...stationDefinitions, ...junctionBeds]);
   stationDefinitions.forEach((definition) => createStation(...definition));
 
   islandDefinitions.forEach(([routeIndex, u, radius, biome, houses, trees, landmark, lateral]) => {
-    const pose = poseOnRoute(routeIndex, u, lateral, -4.2);
+    const pose = poseOnRoute(routeIndex, u, lateral, ISLAND_DROP);
     createFloatingIsland({ position: pose.position, radius, depth: radius * range(0.75, 1.25), biome, houses, trees, landmark });
-    if (biome === 'garden' || biome === 'meadow') makeWaterfall(pose.position.clone().add(pose.side.clone().multiplyScalar(radius * 0.62)), radius * 1.45, radius * 0.12);
+    if (biome === 'garden' || biome === 'meadow') makeWaterfall(pose, radius);
+  });
+
+  lands.forEach((land) => {
+    const group = new THREE.Group();
+    group.name = land.id;
+    worldGroups.islands.add(group);
+    land.build(group, state.quality);
+    furnishLand(land, { batch, group, range, random, quality: state.quality, trackDistance: horizontalTrackDistance, registerOccluder, stations, boats, gondolas, arches: [], getMaterial });
   });
 
   const farCount = qualityProfiles[state.quality].farIslands;
@@ -1020,9 +853,9 @@ function createWorldRegions() {
     let position = null;
     for (let attempt = 0; attempt < 30 && !position; attempt += 1) {
       const angle = range(0, Math.PI * 2);
-      const distance = range(700, 2500);
+      const distance = range(620, 4300);
       const candidate = new THREE.Vector3(Math.cos(angle) * distance, range(180, 670), Math.sin(angle) * distance);
-      const clear = horizontalTrackDistance(candidate.x, candidate.y - depth * 0.4, candidate.z, depth * 0.6 + 70, radius + 90) > radius + 60;
+      const clear = !landAt(candidate.x, candidate.z, 1.35) && horizontalTrackDistance(candidate.x, candidate.y - depth * 0.4, candidate.z, depth * 0.6 + 70, radius + 90) > radius + 60;
       if (clear && !isNearWhaleRoute(candidate, radius + depth + 80)) position = candidate;
     }
     if (!position) continue;
@@ -1037,41 +870,42 @@ function createWorldRegions() {
   createGrandSkyCity();
   createVegetationInstances();
   createWindmillsAndObservatories();
+  batch.flush();
 }
 
-function createCityTower(x, z, height, width, roofMaterial, tier = 0) {
-  const tower = new THREE.Group();
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(width * 0.78, width, height * 0.58, 10), tier % 3 === 0 ? materials.plasterWarm : materials.plaster);
-  base.position.y = height * 0.29;
-  const upper = new THREE.Mesh(new THREE.CylinderGeometry(width * 0.5, width * 0.68, height * 0.34, 10), tier % 2 ? materials.enamelCream : materials.plaster);
-  upper.position.y = height * 0.72;
-  const crown = new THREE.Mesh(new THREE.ConeGeometry(width * 0.66, height * 0.22, 10), roofMaterial);
-  crown.position.y = height;
-  tower.add(base, upper, crown);
+function createCityTower(x, z, height, width, roofTint, tier = 0) {
+  const matrix = placement(x, HUB_GROUND_Y - 0.4, z, tier * 1.7, width / 16, height / 100, width / 16);
+  batch.add(worldGroups.buildings, `tower_${tier % 5}`, matrix, { roof: roofTint, plaster: ['fff2dc', 'f8dcb4', 'f4d8c8', 'fdf3e2'][tier % 4] });
+}
 
-  const balcony = new THREE.Mesh(new THREE.TorusGeometry(width * 0.72, 0.42, 5, 20), materials.brass);
-  balcony.rotation.x = Math.PI / 2;
-  balcony.position.y = height * 0.58;
-  tower.add(balcony);
-  const windowRows = state.quality === 'low' ? 2 : 3;
-  for (let row = 0; row < windowRows; row += 1) {
-    for (let sideIndex = 0; sideIndex < 4; sideIndex += 1) {
-      const windowMesh = new THREE.Mesh(new THREE.BoxGeometry(width * 0.23, height * 0.08, 0.26), materials.window);
-      const angle = sideIndex * Math.PI * 0.5;
-      windowMesh.position.set(Math.sin(angle) * width * 0.78, height * (0.2 + row * 0.14), Math.cos(angle) * width * 0.78);
-      windowMesh.rotation.y = angle;
-      tower.add(windowMesh);
-    }
-  }
-  if (tier % 3 === 0) {
-    const chimney = new THREE.Mesh(new THREE.CylinderGeometry(width * 0.11, width * 0.16, height * 0.42, 8), materials.copper);
-    chimney.position.set(width * 0.36, height * 1.08, -width * 0.18);
-    tower.add(chimney);
-  }
-  tower.position.set(x, HUB_GROUND_Y, z);
-  tower.traverse((child) => { if (child.isMesh) { child.castShadow = state.quality !== 'low'; child.receiveShadow = true; } });
-  worldGroups.buildings.add(tower);
-  return tower;
+// Arched footbridges strung between neighbouring towers at gallery height.
+function createSkyBridges(spots) {
+  const links = [];
+  spots.forEach((a, index) => {
+    const nearest = spots.map((b, other) => ({ b, other, gap: Math.hypot(a.x - b.x, a.z - b.z) })).filter(({ other, gap }) => other !== index && gap < 150).sort((m, n) => m.gap - n.gap);
+    nearest.slice(0, 2).forEach(({ b, other }) => {
+      const key = [index, other].sort().join('-');
+      if (links.includes(key)) return;
+      const heading = new THREE.Vector3(b.x - a.x, 0, b.z - a.z).normalize();
+      const from = new THREE.Vector3(a.x, HUB_GROUND_Y + a.height * 0.565, a.z).addScaledVector(heading, a.width * 0.8);
+      const to = new THREE.Vector3(b.x, HUB_GROUND_Y + b.height * 0.565, b.z).addScaledVector(heading, -b.width * 0.8);
+      const middleY = (from.y + to.y) / 2;
+      const crossesTower = cameraOccluders.some((occluder) => {
+        if (occluder.top < middleY - 4 || Math.hypot(occluder.x - a.x, occluder.z - a.z) < 1 || Math.hypot(occluder.x - b.x, occluder.z - b.z) < 1) return false;
+        const t = clamp(((occluder.x - from.x) * heading.x + (occluder.z - from.z) * heading.z) / from.distanceTo(to), 0, 1);
+        const point = from.clone().lerp(to, t);
+        return Math.hypot(point.x - occluder.x, point.z - occluder.z) < occluder.radius + 4;
+      });
+      if (crossesTower || Math.min(from.y, to.y) < HUB_TRACK_Y + 38 || Math.abs(from.y - to.y) > from.distanceTo(to) * 0.3) return;
+      links.push(key);
+      const spans = Math.max(1, Math.round(from.distanceTo(to) / 24));
+      const along = to.clone().sub(from).divideScalar(spans * 24);
+      for (let span = 0; span < spans; span += 1) {
+        const centre = from.clone().lerp(to, (span + 0.5) / spans);
+        batch.add(worldGroups.details, 'sky_bridge', new THREE.Matrix4().makeBasis(new THREE.Vector3(heading.z, 0, -heading.x), new THREE.Vector3(0, 1, 0), along).setPosition(centre));
+      }
+    });
+  });
 }
 
 function createSuspendedSkyTransit() {
@@ -1080,59 +914,33 @@ function createSuspendedSkyTransit() {
     new THREE.Vector3(24, 418, 148), new THREE.Vector3(166, 390, 76),
   ];
   const transitCurve = new THREE.CatmullRomCurve3(transitPoints, false, 'catmullrom', 0.45);
-  const rail = new THREE.Mesh(new THREE.TubeGeometry(transitCurve, state.quality === 'low' ? 40 : 72, 0.72, 7, false), materials.brass);
+  const rail = new THREE.Mesh(new THREE.TubeGeometry(transitCurve, state.quality === 'low' ? 40 : 72, 0.34, 7, false), materials.brass);
   rail.castShadow = state.quality !== 'low';
   worldGroups.details.add(rail);
   [0, 1].forEach((end) => {
     const anchor = transitPoints[end ? transitPoints.length - 1 : 0];
-    const pylon = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 4.8, 68, 8), materials.paleStone);
-    pylon.position.copy(anchor).add(new THREE.Vector3(0, -33, 0));
-    worldGroups.details.add(pylon);
+    batch.add(worldGroups.details, 'cable_pylon', placement(anchor.x, anchor.y, anchor.z, 0.4));
   });
-  [0.16, 0.42, 0.68, 0.88].forEach((u, index) => {
+  [0.12, 0.34, 0.56, 0.8].forEach((u, index) => {
     const point = transitCurve.getPointAt(u);
     const tangent = transitCurve.getTangentAt(u);
-    const cabin = new THREE.Group();
-    const hanger = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 10, 6), materials.rail);
-    hanger.position.y = -5;
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(3.8, 4.4, 4, 10), index % 2 ? materials.railwayOrange : materials.teal);
-    body.rotation.z = Math.PI / 2;
-    body.position.y = -11.5;
-    body.scale.y = 0.72;
-    const glass = new THREE.Mesh(new THREE.BoxGeometry(5.6, 2.2, 0.25), materials.window);
-    glass.position.set(0, -11.1, 3.05);
-    cabin.add(hanger, body, glass);
+    const cabin = spawn('gondola_cabin', { paint: index % 2 ? 'd9682c' : '2f8583', roofpaint: index % 2 ? '8c3f2c' : '23595c' });
     cabin.position.copy(point);
     cabin.rotation.y = Math.atan2(tangent.x, tangent.z);
     worldGroups.details.add(cabin);
   });
 }
 
-function createReferenceAirship(position, scale, colorName = 'railwayOrange') {
-  const airship = new THREE.Group();
-  const hull = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 10), materials[colorName]);
-  hull.scale.set(18 * scale, 6.5 * scale, 6.5 * scale);
-  const gondola = new THREE.Mesh(new THREE.CapsuleGeometry(2.1 * scale, 7 * scale, 4, 10), materials.inkBlue);
-  gondola.rotation.z = Math.PI / 2;
-  gondola.position.y = -6.2 * scale;
-  airship.add(hull, gondola);
-  [-8, 0, 8].forEach((x) => {
-    const rib = new THREE.Mesh(new THREE.TorusGeometry(6.55 * scale, 0.22 * scale, 5, 16), materials.brass);
-    rib.rotation.y = Math.PI / 2;
-    rib.position.x = x * scale;
-    airship.add(rib);
-  });
-  [-1, 1].forEach((side) => {
-    const fin = new THREE.Mesh(new THREE.ConeGeometry(3.6 * scale, 9 * scale, 3), materials.enamelCream);
-    fin.rotation.z = side * Math.PI / 2;
-    fin.position.set(10 * scale, side * 5.8 * scale, 0);
-    airship.add(fin);
-  });
+function createReferenceAirship(position, scale, livery) {
+  const airship = spawn('airship', { paint: livery });
+  airship.scale.setScalar(scale * 1.25);
   airship.position.copy(position);
   airship.rotation.y = range(-0.8, 0.8);
-  airship.userData.isAirship = true;
+  airship.userData = { isAirship: true, base: position.clone(), phase: range(0, 6) };
+  airships.push(airship);
   worldGroups.details.add(airship);
 }
+const airships = [];
 
 // Slide a planned city tower around the hub until it clears every railway line and existing building.
 function findClearCitySpot(x, z, width) {
@@ -1157,307 +965,116 @@ function createGrandSkyCity() {
     [-182, 36, 67, 13], [42, 166, 71, 14], [198, 54, 64, 12], [-80, 154, 79, 14],
   ];
   const count = state.quality === 'low' ? 8 : towerLayout.length;
+  const spots = [];
   towerLayout.slice(0, count).forEach(([x, z, height, width], index) => {
     const spot = findClearCitySpot(x, z, width);
     if (!spot) return;
-    createCityTower(spot.x, spot.z, height, width, index % 3 === 0 ? materials.terracotta : index % 3 === 1 ? materials.teal : materials.copper, index);
+    createCityTower(spot.x, spot.z, height, width, ['c8603c', '3f8784', 'a9573a'][index % 3], index);
+    spots.push({ ...spot, height, width });
     registerOccluder(spot.x, spot.z, width + 3, HUB_GROUND_Y, HUB_GROUND_Y + height * 1.12);
   });
 
-  const bridgeCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-170, 372, 45), new THREE.Vector3(-82, 382, 72),
-    new THREE.Vector3(16, 378, 98), new THREE.Vector3(118, 369, 72),
-  ]);
-  const bridge = new THREE.Mesh(new THREE.TubeGeometry(bridgeCurve, 52, 2.4, 8, false), materials.paleStone);
-  bridge.castShadow = state.quality !== 'low';
-  worldGroups.details.add(bridge);
+  createSkyBridges(spots);
   createSuspendedSkyTransit();
-  createReferenceAirship(new THREE.Vector3(-340, 520, -250), 1.1, 'railwayOrange');
-  createReferenceAirship(new THREE.Vector3(410, 585, 120), 0.72, 'teal');
-  if (state.quality !== 'low') createReferenceAirship(new THREE.Vector3(90, 690, -460), 0.48, 'enamelCream');
+  createReferenceAirship(new THREE.Vector3(-340, 520, -250), 1.1, 'd9682c');
+  createReferenceAirship(new THREE.Vector3(410, 585, 120), 0.72, '2f8583');
+  createReferenceAirship(new THREE.Vector3(330, 395, 2420), 0.8, 'e8a13c');
+  if (state.quality !== 'low') createReferenceAirship(new THREE.Vector3(90, 690, -460), 0.48, 'a83c34');
+}
+
+function stationPose(name, lateral) {
+  const station = world.stations.find((candidate) => candidate.name === name);
+  return poseOnRoute(station.route, station.u, lateral, ISLAND_DROP);
 }
 
 function createWindmillsAndObservatories() {
-  const locations = [poseOnRoute(0, 0.26, 62, -3.6), poseOnRoute(0, 0.73, -58, -3.6)];
-  locations.forEach(({ position }) => {
-    const windmill = new THREE.Group();
-    const tower = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 7.2, 26, 8), materials.plaster);
-    tower.position.y = 13;
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(6.2, 8, 8), materials.terracotta);
-    roof.position.y = 30;
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, 2, 12), materials.brass);
-    hub.position.set(0, 23, 4.5);
-    hub.rotation.x = Math.PI / 2;
-    const blades = new THREE.Group();
-    blades.position.set(0, 23, 5.6);
-    for (let bladeIndex = 0; bladeIndex < 4; bladeIndex += 1) {
-      const blade = new THREE.Mesh(new THREE.BoxGeometry(2.1, 17, 0.35), materials.darkWood);
-      blade.position.y = 8;
-      blade.rotation.z = bladeIndex * Math.PI * 0.5;
-      blades.add(blade);
-    }
-    blades.userData.isWindmill = true;
-    windmill.add(tower, roof, hub, blades);
-    windmill.position.copy(position);
+  [stationPose('Sunset Orchard', 62), stationPose('Mango Tide', -58)].forEach(({ position }, index) => {
+    const windmill = spawn('windmill', { roof: index ? 'c9703a' : 'c8603c' });
+    const blades = spawn('windmill_blades');
+    blades.position.set(0, 24, 6.6);
+    windmill.add(blades);
+    windmillBlades.push(blades);
+    windmill.position.copy(position).setY(position.y + TURF);
+    windmill.rotation.y = index ? 0.7 : -0.5;
     worldGroups.details.add(windmill);
-    registerOccluder(position.x, position.z, 9, position.y, position.y + 36);
+    registerOccluder(position.x, position.z, 10, position.y, position.y + 36);
   });
-  const observatoryPosition = poseOnRoute(2, 0.77, -62, -3.6).position;
-  const observatory = new THREE.Group();
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(13, 16, 21, 16), materials.plaster);
-  base.position.y = 10.5;
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(13, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), materials.teal);
-  dome.position.y = 21;
-  const telescope = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 3.1, 22, 12), materials.brass);
-  telescope.position.set(3, 29, 1);
-  telescope.rotation.z = Math.PI * 0.35;
-  observatory.add(base, dome, telescope);
-  observatory.position.copy(observatoryPosition);
+  const { position } = stationPose('Celestial Gate', -62);
+  const observatory = spawn('observatory', { roof: '3f8784' });
+  observatory.position.copy(position).setY(position.y + TURF);
   worldGroups.details.add(observatory);
-  registerOccluder(observatoryPosition.x, observatoryPosition.z, 17, observatoryPosition.y, observatoryPosition.y + 36);
+  registerOccluder(position.x, position.z, 18, position.y, position.y + 40);
 }
+const windmillBlades = [];
+const boats = [];
+const gondolas = [];
 
 function createAurelion() {
   const creature = new THREE.Group();
-  const bodyMaterial = colorMaterial(0x5a8792, { roughness: 0.68, flatShading: true });
-  const wingMaterial = new THREE.MeshPhysicalMaterial({ color: 0x76a8ae, transparent: true, opacity: 0.82, roughness: 0.55, side: THREE.DoubleSide });
-  const markingMaterial = new THREE.MeshStandardMaterial({ color: 0xb9f5df, emissive: 0x54c6ae, emissiveIntensity: 1.7 });
-  const body = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 14), bodyMaterial);
-  body.scale.set(57, 13, 15);
-  creature.add(body);
+  creature.add(spawn('aurelion_body'));
   const wings = [];
-  for (let sideIndex = -1; sideIndex <= 1; sideIndex += 2) {
-    for (let wingIndex = 0; wingIndex < 3; wingIndex += 1) {
-      const wing = new THREE.Mesh(new THREE.ConeGeometry(12 - wingIndex * 1.6, 40 - wingIndex * 5, 4), wingMaterial);
-      wing.position.set(10 - wingIndex * 17, -1, sideIndex * (17 + wingIndex * 2));
-      wing.rotation.x = sideIndex * (Math.PI * 0.5);
-      wing.rotation.z = sideIndex * (0.22 + wingIndex * 0.08);
+  [['aurelion_wing0', -16, 9], ['aurelion_wing1', 18, 7]].forEach(([name, x, z], pair) => {
+    [1, -1].forEach((side) => {
+      const wing = spawn(name);
+      wing.position.set(x, -2, z * side);
+      wing.scale.z = side;
       creature.add(wing);
-      wings.push(wing);
-    }
-  }
-  const tail = [];
-  for (let index = 0; index < 7; index += 1) {
-    const segment = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 7), bodyMaterial);
-    segment.scale.set(10 - index, 5 - index * 0.45, 6 - index * 0.55);
-    segment.position.x = 58 + index * 9;
-    creature.add(segment);
-    tail.push(segment);
-  }
-  for (let index = 0; index < 9; index += 1) {
-    const marking = new THREE.Mesh(new THREE.SphereGeometry(1.2, 8, 6), markingMaterial);
-    marking.position.set(-34 + index * 9, 7 + Math.sin(index) * 1.4, -11.5);
-    creature.add(marking);
-  }
-  creature.scale.setScalar(1.05);
+      wings.push({ wing, side, pair });
+    });
+  });
+  const fluke = spawn('aurelion_fluke');
+  fluke.position.set(58, 1, 0);
+  creature.add(fluke);
   creature.position.set(900, 470, -1250);
-  creature.userData = { body, wings, tail, eventStrength: 0 };
+  creature.userData = { wings, fluke, eventStrength: 0 };
   worldGroups.creatures.add(creature);
   aurelion = creature;
 }
 
 const trainConfigs = [
-  { name: 'Celestial Express', routeIndex: 0, u: 0.955, maxSpeed: 32, color: 'railwayOrange', accent: 'brass', cars: 4, type: 'steam', horn: { family: 'air', frequencies: [110, 138.6], attack: 0.1, release: 0.5, brightness: 920, breath: 0.22, vibrato: 1.2, gain: 0.34 }, passengers: 184 },
-  { name: 'Azure Limited', routeIndex: 1, u: 0.2, maxSpeed: 39, color: 'inkBlue', accent: 'brass', cars: 3, type: 'streamline', horn: { family: 'air', frequencies: [164.8, 207.7, 261.6], attack: 0.065, release: 0.34, brightness: 1450, breath: 0.12, vibrato: 0.7, gain: 0.28 }, passengers: 126 },
-  { name: 'Forest Local', routeIndex: 0, u: 0.53, maxSpeed: 24, color: 'green', accent: 'copper', cars: 2, type: 'steam', horn: { family: 'whistle', frequencies: [392, 493.9], attack: 0.16, release: 0.72, brightness: 1900, breath: 0.38, vibrato: 5.2, gain: 0.24 }, passengers: 58 },
-  { name: 'Moonlight Mail', routeIndex: 2, u: 0.74, maxSpeed: 30, color: 'purple', accent: 'brass', cars: 3, type: 'mail', horn: { family: 'whistle', frequencies: [92.5, 123.5, 146.8], attack: 0.22, release: 0.95, brightness: 720, breath: 0.3, vibrato: 2.4, gain: 0.31 }, passengers: 34 },
-  { name: 'Cloud Freight', routeIndex: 2, u: 0.16, maxSpeed: 22, color: 'copper', accent: 'darkWood', cars: 5, type: 'freight', horn: { family: 'air', frequencies: [73.4, 92.5, 110, 138.6], attack: 0.075, release: 0.62, brightness: 650, breath: 0.2, vibrato: 0.45, gain: 0.4 }, passengers: 2 },
-  { name: 'Sky Tram', routeIndex: 1, u: 0.58, maxSpeed: 27, color: 'railwayOrange', accent: 'enamelCream', cars: 1, type: 'tram', horn: { family: 'air', frequencies: [329.6, 415.3], attack: 0.035, release: 0.22, brightness: 2300, breath: 0.08, vibrato: 0.35, gain: 0.2 }, passengers: 42 },
+  { name: 'Celestial Express', routeIndex: 0, u: 0.962, maxSpeed: 32, livery: { paint: 'd9642a', band: 'fbd48a', roofpaint: '8c3f2c', trim: '8c3f2c' }, cars: 4, type: 'steam', horn: { family: 'air', frequencies: [110, 138.6], attack: 0.1, release: 0.5, brightness: 920, breath: 0.22, vibrato: 1.2, gain: 0.34 }, passengers: 184 },
+  { name: 'Azure Limited', routeIndex: 1, u: 0.3, maxSpeed: 39, livery: { paint: '1f5480', band: 'eee3c6', roofpaint: '1b3a55', trim: 'd8a24a' }, cars: 3, type: 'streamline', horn: { family: 'air', frequencies: [164.8, 207.7, 261.6], attack: 0.065, release: 0.34, brightness: 1450, breath: 0.12, vibrato: 0.7, gain: 0.28 }, passengers: 126 },
+  { name: 'Forest Local', routeIndex: 0, u: 0.47, maxSpeed: 24, livery: { paint: '3f7a4c', band: 'f2e0b0', roofpaint: '2f4f38', trim: '7c4a30' }, cars: 2, type: 'steam', horn: { family: 'whistle', frequencies: [392, 493.9], attack: 0.16, release: 0.72, brightness: 1900, breath: 0.38, vibrato: 5.2, gain: 0.24 }, passengers: 58 },
+  { name: 'Moonlight Mail', routeIndex: 2, u: 0.56, maxSpeed: 30, livery: { paint: '5d4386', band: 'e9dcc4', roofpaint: '3a2c55', trim: 'c79a4c' }, cars: 3, type: 'mail', horn: { family: 'whistle', frequencies: [92.5, 123.5, 146.8], attack: 0.22, release: 0.95, brightness: 720, breath: 0.3, vibrato: 2.4, gain: 0.31 }, passengers: 34 },
+  { name: 'Cloud Freight', routeIndex: 2, u: 0.2, maxSpeed: 22, livery: { paint: 'a8552f', band: 'e8cfa0', roofpaint: '5c3a2c', trim: '5c3a2c' }, cars: 5, type: 'freight', horn: { family: 'air', frequencies: [73.4, 92.5, 110, 138.6], attack: 0.075, release: 0.62, brightness: 650, breath: 0.2, vibrato: 0.45, gain: 0.4 }, passengers: 2 },
+  { name: 'Sky Tram', routeIndex: 1, u: 0.62, maxSpeed: 27, livery: { paint: 'cf3f33', band: 'fbecc8', roofpaint: 'a8584a', trim: '7c2b22' }, cars: 1, type: 'tram', horn: { family: 'air', frequencies: [329.6, 415.3], attack: 0.035, release: 0.22, brightness: 2300, breath: 0.08, vibrato: 0.35, gain: 0.2 }, passengers: 42 },
 ];
 
-function createWheel(radius = 1.35, width = 0.65, colorMaterialRef = materials.rail) {
-  const wheel = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 14), colorMaterialRef);
-  wheel.rotation.z = Math.PI / 2;
-  wheel.castShadow = state.quality !== 'low';
-  return wheel;
-}
+// [asset, axle z, scale]; driver tyres are 1.5 m and bogie tyres 1.12 m in radius.
+const STEAM_AXLES = [['wheel_driver', -1.75, 1], ['wheel_driver', 1.15, 1], ['wheel_driver', 4.05, 1], ['wheel_bogie', -5.2, 0.8], ['wheel_bogie', 6.6, 0.8]];
+const bogieAxles = (centre) => [-centre - 1.25, -centre + 1.25, centre - 1.25, centre + 1.25].map((z) => ['wheel_bogie', z, 1]);
 
-function addWheelSet(root, wheels, z, radius = 1.35) {
-  [-2.35, 2.35].forEach((x) => {
-    const wheel = createWheel(radius);
-    wheel.position.set(x, radius, z);
+function mountWheels(root, axles) {
+  root.userData.wheels = axles.map(([asset, z, scale]) => {
+    const wheel = spawn(asset);
+    const radius = (asset === 'wheel_driver' ? 1.5 : 1.12) * scale;
+    wheel.scale.setScalar(scale);
+    wheel.scale.x = 1;
+    wheel.position.set(0, radius, z);
     root.add(wheel);
-    wheels.push(wheel);
-    const hub = createWheel(radius * 0.35, 0.72, materials.brass);
-    hub.position.set(x * 1.01, radius, z);
-    root.add(hub);
-    wheels.push(hub);
+    return { wheel, radius };
   });
-}
-
-function createRoundedRailBody(length, width, height, material) {
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(width * 0.5, Math.max(1, length - width), 5, 14), material);
-  body.rotation.x = Math.PI / 2;
-  body.scale.y = height / width;
-  return body;
-}
-
-function addBodyRibs(root, zPositions, width, centerY, material = materials.brass) {
-  zPositions.forEach((z) => {
-    const arch = new THREE.Mesh(new THREE.TorusGeometry(width * 0.51, 0.11, 5, 18, Math.PI), material);
-    arch.position.set(0, centerY, z);
-    root.add(arch);
-    [-1, 1].forEach((side) => {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.8, 0.18), material);
-      post.position.set(side * width * 0.505, centerY - 1.35, z);
-      root.add(post);
-    });
-  });
-}
-
-function addSideWindowBand(root, width, y, zPositions, scale = 1) {
-  [-1, 1].forEach((side) => {
-    const waist = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.28, Math.max(5, (zPositions.length + 0.4) * 2.25)), materials.brass);
-    waist.position.set(side * width * 0.505, y - 1.25, 0);
-    root.add(waist);
-    zPositions.forEach((z) => {
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.22, 1.9 * scale, 1.8 * scale), materials.brass);
-      frame.position.set(side * width * 0.51, y, z);
-      const glass = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.5 * scale, 1.4 * scale), materials.window);
-      glass.position.set(side * width * 0.52, y, z);
-      root.add(frame, glass);
-    });
-  });
-}
-
-function addRivetLine(root, x, y, zFrom, zTo, count) {
-  if (state.quality === 'low') return;
-  const geometry = new THREE.SphereGeometry(0.13, 6, 4);
-  for (let index = 0; index < count; index += 1) {
-    const rivet = new THREE.Mesh(geometry, materials.brass);
-    rivet.position.set(x, y, lerp(zFrom, zTo, index / Math.max(1, count - 1)));
-    root.add(rivet);
-  }
 }
 
 function createLocomotive(config) {
-  const root = new THREE.Group();
-  const wheels = [];
-  const primary = materials[config.color];
-  const accent = materials[config.accent];
-  const undercarriage = new THREE.Mesh(new THREE.BoxGeometry(5.5, 1.25, 16.4), materials.signalDark);
-  undercarriage.position.y = 1.85;
-  root.add(undercarriage);
-
-  if (config.type === 'steam' || config.type === 'freight') {
-    const boilerRadius = config.type === 'freight' ? 2.48 : 2.32;
-    const boiler = new THREE.Mesh(new THREE.CylinderGeometry(boilerRadius, boilerRadius * 1.06, 10.8, 20), primary);
-    boiler.rotation.x = Math.PI / 2;
-    boiler.position.set(0, 4.5, -1.1);
-    const smokeBox = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 10), primary);
-    smokeBox.scale.set(boilerRadius * 1.03, boilerRadius * 1.03, 1.9);
-    smokeBox.position.set(0, 4.5, -6.35);
-    const cab = new THREE.Mesh(new THREE.CapsuleGeometry(2.55, 2.6, 5, 14), accent);
-    cab.scale.z = 0.92;
-    cab.position.set(0, 4.75, 5.1);
-    const cabRoof = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), primary);
-    cabRoof.scale.set(3.15, 1.05, 2.8);
-    cabRoof.position.set(0, 7.55, 5.1);
-    const chimney = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.96, 4.2, 12), materials.inkBlue);
-    chimney.position.set(0, 7.45, -3.6);
-    const chimneyCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 0.72, 0.7, 12), materials.copper);
-    chimneyCrown.position.set(0, 9.55, -3.6);
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(0.92, 12, 8), materials.brass);
-    dome.scale.y = 1.35;
-    dome.position.set(0, 6.6, 0.4);
-    root.add(boiler, smokeBox, cab, cabRoof, chimney, chimneyCrown, dome);
-    [-4.2, -1.2, 1.8].forEach((z) => {
-      const band = new THREE.Mesh(new THREE.TorusGeometry(boilerRadius * 1.02, 0.13, 6, 18), materials.brass);
-      band.position.set(0, 4.5, z);
-      root.add(band);
-    });
-    [-1, 1].forEach((side) => {
-      const sideTank = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), config.type === 'freight' ? materials.darkWood : primary);
-      sideTank.scale.set(0.7, 1.35, 3.8);
-      sideTank.position.set(side * 2.45, 3.75, -0.3);
-      root.add(sideTank);
-    });
-    addRivetLine(root, 2.44, 5.2, -4.8, 3.2, 8);
-  } else if (config.type === 'streamline') {
-    const body = createRoundedRailBody(17.2, 5.5, 5.3, primary);
-    body.position.y = 4.55;
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(1, 18, 10), primary);
-    nose.scale.set(2.76, 2.45, 3.9);
-    nose.position.set(0, 4.45, -7.25);
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.45, 3.8, 5.6), accent);
-    fin.position.set(0, 7.2, 3.25);
-    fin.rotation.x = -0.1;
-    root.add(body, nose, fin);
-    addBodyRibs(root, [-5.7, -2.4, 0.9, 4.2], 5.5, 4.55, accent);
-    addSideWindowBand(root, 5.5, 5.15, [-1.4, 1.25, 3.9], 0.82);
-  } else if (config.type === 'mail') {
-    const body = createRoundedRailBody(16.5, 5.35, 5.4, primary);
-    body.position.y = 4.55;
-    const mailCrown = new THREE.Mesh(new THREE.CapsuleGeometry(1.25, 5.5, 4, 10), accent);
-    mailCrown.rotation.x = Math.PI / 2;
-    mailCrown.position.set(0, 7.2, 1.5);
-    mailCrown.scale.y = 0.58;
-    root.add(body, mailCrown);
-    addBodyRibs(root, [-5.2, -1.8, 1.6, 5], 5.35, 4.55, accent);
-    addSideWindowBand(root, 5.35, 5.2, [-2.5, 0.2, 2.9], 0.86);
-  } else {
-    const body = createRoundedRailBody(15.5, 5.35, 5.6, primary);
-    body.position.y = 4.6;
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(5.7, 0.45, 1.1), accent);
-    brow.position.set(0, 6.45, -6.65);
-    root.add(body, brow);
-    addBodyRibs(root, [-5.5, -1.9, 1.8, 5.4], 5.35, 4.6, accent);
-    addSideWindowBand(root, 5.35, 5.2, [-3.2, 0, 3.2], 0.98);
+  const root = spawn(`loco_${config.type}`, config.livery);
+  const steamPowered = config.type === 'steam' || config.type === 'freight';
+  mountWheels(root, steamPowered ? STEAM_AXLES : bogieAxles(5));
+  if (steamPowered) {
+    root.userData.rods = spawn('rods');
+    root.userData.rods.position.set(0, 1.5, 1.15);
+    root.add(root.userData.rods);
+    root.userData.chimney = new THREE.Vector3(0, 9.6, -5.4);
   }
-
-  for (let z = -5.5; z <= 5.5; z += 5.5) addWheelSet(root, wheels, z, config.type === 'freight' ? 1.5 : 1.32);
-  const buffer = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.5, 0.7), materials.brass);
-  buffer.position.set(0, 2.1, -8.25);
-  const headlight = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.9, 0.75, 12), materials.window);
-  headlight.rotation.x = Math.PI / 2;
-  headlight.position.set(0, 5.1, -8.05);
-  const windowLeft = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.45, 0.22), materials.window);
-  windowLeft.position.set(-1.35, 5.55, config.type === 'steam' || config.type === 'freight' ? 7.45 : -7.72);
-  const windowRight = windowLeft.clone();
-  windowRight.position.x = 1.35;
-  root.add(buffer, headlight, windowLeft, windowRight);
-  root.userData.wheels = wheels;
-  root.traverse((child) => { if (child.isMesh) { child.castShadow = state.quality !== 'low'; child.receiveShadow = true; } });
   return root;
 }
 
 function createPassengerCar(config, carIndex) {
-  const root = new THREE.Group();
-  const wheels = [];
   const freight = config.type === 'freight';
-  const mail = config.type === 'mail';
-  const bodyMaterial = freight ? (carIndex % 2 ? materials.darkWood : materials.copper) : mail ? materials.purple : materials[config.color];
-  const body = createRoundedRailBody(14.2, 5.3, freight ? 4.5 : 5.2, bodyMaterial);
-  body.position.y = freight ? 4.05 : 4.45;
-  const lowerSkirt = new THREE.Mesh(new THREE.BoxGeometry(5.45, 1.15, 12.9), freight ? materials.signalDark : materials[config.accent]);
-  lowerSkirt.position.y = 2.25;
-  root.add(lowerSkirt, body);
-  if (!freight) {
-    addBodyRibs(root, [-5.5, -2.8, 0, 2.8, 5.5], 5.3, 4.45, materials[config.accent]);
-    addSideWindowBand(root, 5.3, 5.05, [-4.4, -2.2, 0, 2.2, 4.4], 0.82);
-    const roofVent = new THREE.Mesh(new THREE.CapsuleGeometry(0.52, 4.8, 3, 8), materials.copper);
-    roofVent.rotation.x = Math.PI / 2;
-    roofVent.position.y = 7.15;
-    roofVent.scale.y = 0.6;
-    root.add(roofVent);
-  } else {
-    const braceMaterial = carIndex % 2 ? materials.brass : materials.darkWood;
-    for (let braceIndex = -2; braceIndex <= 2; braceIndex += 1) {
-      const brace = new THREE.Mesh(new THREE.BoxGeometry(5.45, 0.22, 0.35), braceMaterial);
-      brace.position.set(0, 4.1, braceIndex * 2.3);
-      root.add(brace);
-    }
-    addRivetLine(root, 2.66, 5.3, -5.2, 5.2, 9);
-  }
-  addWheelSet(root, wheels, -4.2, 1.12);
-  addWheelSet(root, wheels, 4.2, 1.12);
-  [-6.7, 6.7].forEach((z) => {
-    const coupler = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 1.5), materials.rail);
-    coupler.position.set(0, 2, z);
-    root.add(coupler);
-  });
-  root.userData.wheels = wheels;
-  root.traverse((child) => { if (child.isMesh) { child.castShadow = state.quality !== 'low'; child.receiveShadow = true; } });
+  const asset = freight ? (carIndex % 2 ? 'car_tank' : 'car_box') : config.type === 'mail' ? 'car_mail' : 'car_passenger';
+  const livery = freight ? { ...config.livery, paint: ['a8552f', '3f7a78', 'a8552f', 'c08a3a', 'a8552f'][carIndex % 5], wood_red: carIndex % 4 ? '8d7a5c' : 'c56a4c' } : config.livery;
+  const root = spawn(asset, livery);
+  mountWheels(root, bogieAxles(4.2));
   return root;
 }
 
@@ -1500,8 +1117,20 @@ function updateTrainVisual(train, delta) {
     const pose = getPartPose(train, part.offset);
     part.root.position.copy(pose.position);
     part.root.quaternion.copy(vehicleQuaternion(pose, train.direction));
-    const wheelRotation = (train.speed * delta) / 1.25;
-    part.root.userData.wheels.forEach((wheel) => { wheel.rotation.x -= wheelRotation * train.direction; });
+    const nearby = part.root.position.distanceToSquared(camera.position) < 420 * 420;
+    // Vehicles always face their direction of travel, so wheels only ever roll forwards.
+    part.root.userData.wheels.forEach(({ wheel, radius }) => { wheel.rotation.x -= (train.speed * delta) / radius; wheel.visible = nearby; });
+    const { rods, wheels, chimney } = part.root.userData;
+    if (!rods) return;
+    const angle = wheels[0].wheel.rotation.x;
+    rods.position.set(0, 1.5 + Math.cos(angle) * 0.75, 1.15 + Math.sin(angle) * 0.75);
+    if (delta <= 0 || !steam || part.root.position.distanceToSquared(camera.position) > 700 * 700) return;
+    // One exhaust beat per quarter turn when working hard, a lazy drift when coasting.
+    train.steamTimer = (train.steamTimer ?? 0) - delta * (0.6 + train.throttle * 1.4 + train.speed * 0.05);
+    if (train.steamTimer > 0) return;
+    train.steamTimer = state.quality === 'low' ? 0.42 : 0.2;
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(part.root.quaternion);
+    steam.emit(chimney.clone().applyMatrix4(part.root.matrixWorld), forward.multiplyScalar(train.speed * 0.45).setY(6 + train.throttle * 5), 0.85 + train.throttle * 0.45);
   });
 }
 
@@ -1519,7 +1148,7 @@ function distanceToTrainAhead(train) {
 function curveSpeedFactor(train) {
   const route = routes[train.routeIndex];
   const tangentNow = route.curve.getTangentAt(clamp(train.u, 0, 1)).normalize();
-  const lookU = clamp(train.u + 0.012 * train.direction, 0, 1);
+  const lookU = clamp(train.u + (66 / route.length) * train.direction, 0, 1);
   const tangentAhead = route.curve.getTangentAt(lookU).normalize();
   const curvature = 1 - tangentNow.dot(tangentAhead);
   const curveFactor = clamp(1 - curvature * 12, 0.48, 1);
@@ -1531,14 +1160,14 @@ function arriveAtJunction(train) {
   train.atStation = true;
   train.dwell = train.index === state.selectedTrain ? 3.2 : 2 + random() * 2;
   train.speed = 0;
-  train.u = 0.999;
+  train.u = 1 - 1.5 / routes[train.routeIndex].length;
   if (train.index !== state.selectedTrain) train.pendingRouteIndex = (train.routeIndex + 1 + (random() > 0.55 ? 1 : 0)) % routes.length;
 }
 
 function departJunction(train) {
   train.previousRouteIndex = train.routeIndex;
   train.routeIndex = train.index === state.selectedTrain ? state.pendingRoute : train.pendingRouteIndex;
-  train.u = 0.007;
+  train.u = 1.5 / routes[train.routeIndex].length;
   train.speed = 2.5;
   train.atStation = false;
   train.dwell = 0;
@@ -1558,7 +1187,7 @@ function updateTrainPhysics(train, delta) {
   if (train.auto) {
     let targetSpeed = train.maxSpeed * curveSpeedFactor(train) * safetyFactor;
     const distanceToJunction = train.direction > 0 ? (1 - train.u) * route.length : train.u * route.length;
-    if (distanceToJunction < 170) targetSpeed = Math.min(targetSpeed, Math.max(0, distanceToJunction * 0.09));
+    if (distanceToJunction < 170) targetSpeed = Math.min(targetSpeed, Math.max(0.8, distanceToJunction * 0.09));
     const difference = targetSpeed - train.speed;
     if (difference >= -0.4) {
       train.throttle = clamp(difference * 0.1 + 0.3, 0, 1);
@@ -1575,13 +1204,13 @@ function updateTrainPhysics(train, delta) {
   const distanceDelta = train.speed * delta * train.direction;
   train.distanceTravelled += Math.abs(distanceDelta);
   train.u += distanceDelta / route.length;
-  if (train.direction > 0 && train.u >= 0.997) {
-    if (train.auto) arriveAtJunction(train); else { train.previousRouteIndex = train.routeIndex; train.routeIndex = state.pendingRoute; train.u = 0.004; }
-  } else if (train.direction < 0 && train.u <= 0.003) {
+  if (train.direction > 0 && train.u >= 1 - 16 / route.length) {
+    if (train.auto) arriveAtJunction(train); else { train.previousRouteIndex = train.routeIndex; train.routeIndex = state.pendingRoute; train.u = 2 / routes[train.routeIndex].length; }
+  } else if (train.direction < 0 && train.u <= 1.2 / route.length) {
     const arrivedFrom = train.previousRouteIndex;
     train.previousRouteIndex = train.routeIndex;
     train.routeIndex = arrivedFrom;
-    train.u = 0.996;
+    train.u = 1 - 18 / routes[train.routeIndex].length;
   }
   updateTrainVisual(train, delta);
 }
@@ -1589,11 +1218,11 @@ function updateTrainPhysics(train, delta) {
 function createTrains() { trainConfigs.forEach((config, index) => createTrain(config, index)); }
 
 function updateSignals() {
-  const blockCount = 10;
-  const occupied = routes.map(() => Array(blockCount).fill(false));
-  trains.forEach((train) => { occupied[train.routeIndex][Math.min(blockCount - 1, Math.floor(train.u * blockCount))] = true; });
+  const occupied = routes.map((route) => Array(route.blocks).fill(false));
+  trains.forEach((train) => { const { blocks } = routes[train.routeIndex]; occupied[train.routeIndex][Math.min(blocks - 1, Math.floor(train.u * blocks))] = true; });
   signals.forEach((signal) => {
     const { routeIndex, block, lights } = signal.userData;
+    const blockCount = routes[routeIndex].blocks;
     const nextOccupied = occupied[routeIndex][(block + 1) % blockCount];
     const followingOccupied = occupied[routeIndex][(block + 2) % blockCount];
     const signalState = nextOccupied ? 'red' : followingOccupied ? 'yellow' : 'green';
@@ -1607,87 +1236,53 @@ function updateSignals() {
 function selectedTrain() { return trains[state.selectedTrain]; }
 
 function getNextStation(train) {
-  const candidates = stations.filter((station) => station.routeIndex === train.routeIndex && station.u > train.u + 0.006).sort((a, b) => a.u - b.u);
+  const candidates = stations.filter((station) => station.routeIndex === train.routeIndex && station.u > train.u + 30 / routes[train.routeIndex].length).sort((a, b) => a.u - b.u);
   if (candidates.length) return candidates[0];
   return stations[0];
 }
 
 function getRegion(train) {
-  const u = train.u;
-  if (u < 0.08 || u > 0.94) return 'Grand Cloud Junction';
-  if (train.routeIndex === 0) return u < 0.34 ? 'Sunlit Meadow Isles' : u < 0.62 ? 'Folded Gardens' : 'Mango Tide';
-  if (train.routeIndex === 1) return u < 0.3 ? 'Cloud Harbor' : u < 0.55 ? 'Whispering Pines' : u < 0.79 ? 'Frost Crown' : 'Celestial Heights';
-  return u < 0.3 ? 'Cloud Harbor' : u < 0.69 ? 'Thunder Pass' : 'Celestial Heights';
-}
-
-function createWeatherSystem() {
-  const count = qualityProfiles[state.quality].weatherParticles;
-  weatherPositions = new Float32Array(count * 3);
-  weatherVelocity = new Float32Array(count);
-  for (let index = 0; index < count; index += 1) {
-    weatherPositions[index * 3] = range(-100, 100);
-    weatherPositions[index * 3 + 1] = range(-10, 100);
-    weatherPositions[index * 3 + 2] = range(-100, 100);
-    weatherVelocity[index] = range(22, 48);
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(weatherPositions, 3));
-  const material = new THREE.PointsMaterial({ color: 0xb5d4de, size: 0.85, transparent: true, opacity: 0.7, depthWrite: false, sizeAttenuation: true });
-  weatherPoints = new THREE.Points(geometry, material);
-  weatherPoints.visible = false;
-  weatherPoints.frustumCulled = false;
-  scene.add(weatherPoints);
+  const { position } = train.parts[0].root;
+  if (tunnelDepth(train.routeIndex, train.u * routes[train.routeIndex].length) > 0) return `${landAt(position.x, position.z, 1.2)?.name || 'Mountain'} Tunnel`;
+  const land = landAt(position.x, position.z, 1.02);
+  if (land) return land.name;
+  const near = stations.find((station) => station.position.distanceTo(position) < 520);
+  if (near) return near.name;
+  return ['Meadow Isles', 'Crown Heights', 'Tempest Sky Bridge'][train.routeIndex];
 }
 
 function applyWeather(weather) {
   state.weather = weather;
+  climate.mode = weather;
   dom.weather.value = weather;
-  const config = {
-    clear: { density: 0.00014, particles: false, color: 0xcbe4e1, size: 0.8 },
-    mist: { density: 0.00055, particles: false, color: 0xd2e0dc, size: 0.8 },
-    rain: { density: 0.00034, particles: true, color: 0xabcbd5, size: 0.72 },
-    storm: { density: 0.00062, particles: true, color: 0x708a94, size: 0.9 },
-    snow: { density: 0.0004, particles: true, color: 0xf4f3e8, size: 2.4 },
-  }[weather];
-  scene.fog.density = Math.max(config.density, 1.05 / camera.far);
-  scene.fog.color.set(config.color);
-  weatherPoints.visible = config.particles;
-  weatherPoints.material.color.set(config.color);
-  weatherPoints.material.size = config.size;
+  updateClimate(camera.position, 0, true);
 }
 
+// How far the viewer is inside a tunnel: 0 in daylight, 1 deep in the bore.
+let shelter = 0;
 function updateWeather(delta) {
-  if (!weatherPoints.visible) return;
-  const count = weatherPositions.length / 3;
-  const snowing = state.weather === 'snow';
-  const basePosition = camera.position;
-  for (let index = 0; index < count; index += 1) {
-    const offset = index * 3;
-    weatherPositions[offset + 1] -= weatherVelocity[index] * delta * (snowing ? 0.15 : 1);
-    weatherPositions[offset] += delta * (snowing ? Math.sin(state.elapsed + index) * 0.8 : state.weather === 'storm' ? 8 : 2);
-    if (weatherPositions[offset + 1] < -25) {
-      weatherPositions[offset] = range(-105, 105);
-      weatherPositions[offset + 1] = range(75, 120);
-      weatherPositions[offset + 2] = range(-105, 105);
-    }
-  }
-  weatherPoints.position.set(basePosition.x, basePosition.y, basePosition.z);
-  weatherPoints.geometry.attributes.position.needsUpdate = true;
-  if (state.weather === 'storm' && random() < delta * 0.06) {
+  updateClimate(camera.position, delta);
+  const high = Math.max(0, camera.position.y - 1100) / 700;
+  scene.fog.density = Math.max(climate.density, 0.9 / camera.far) / (1 + high * 1.6);
+  precipitation.update(state.elapsed, hemisphere.color.clone().multiplyScalar(0.75).addScalar(0.25), shelter > 0.15, renderer.domElement.height, camera.fov);
+  if (random() < delta * 0.07 * climate.storm) {
     state.lightning = 1;
-    state.cameraShake = 0.7;
+    state.cameraShake = 0.5 * (1 - shelter);
   }
 }
 
 function timePalette(time) {
   const anchors = [
-    { t: 0, top: 0x101b3c, horizon: 0x3c4268, bottom: 0x2c3452, sun: 0xb7d0ff, light: 0x9fb6e1, intensity: 0.18 },
-    { t: 0.19, top: 0x668fb8, horizon: 0xe9b9a6, bottom: 0xf4cf9e, sun: 0xffe0aa, light: 0xffc68f, intensity: 0.8 },
-    { t: 0.31, top: 0x6ebbd5, horizon: 0xcce9e3, bottom: 0xf0dfbd, sun: 0xfff1bf, light: 0xffe2aa, intensity: 1.42 },
-    { t: 0.55, top: 0x5aa8cf, horizon: 0xc4e3e2, bottom: 0xf3e1bd, sun: 0xfff0b0, light: 0xffe5b7, intensity: 1.55 },
-    { t: 0.72, top: 0x5877ac, horizon: 0xe7997d, bottom: 0xf6b976, sun: 0xffca74, light: 0xff9b62, intensity: 1.08 },
-    { t: 0.83, top: 0x202a58, horizon: 0x7a6481, bottom: 0xb36e70, sun: 0xf5bd88, light: 0xbc8fa5, intensity: 0.45 },
-    { t: 1, top: 0x101b3c, horizon: 0x3c4268, bottom: 0x2c3452, sun: 0xb7d0ff, light: 0x9fb6e1, intensity: 0.18 },
+    { t: 0, top: 0x0b1638, horizon: 0x2f3f72, bottom: 0x232d55, sun: 0x9fc0ff, light: 0x8fb0f0, intensity: 0.5 },
+    { t: 0.16, top: 0x24407c, horizon: 0xb77a8c, bottom: 0x7b6488, sun: 0xffa070, light: 0xffa070, intensity: 0.5 },
+    { t: 0.21, top: 0x4f86c4, horizon: 0xffc9a0, bottom: 0xe0a898, sun: 0xffc27a, light: 0xffba7c, intensity: 2.3 },
+    { t: 0.31, top: 0x2f86d0, horizon: 0xbfe3ee, bottom: 0xcfdde0, sun: 0xfff0cc, light: 0xffe6bd, intensity: 3.5 },
+    { t: 0.56, top: 0x2b80cc, horizon: 0xb9dfee, bottom: 0xd3dde0, sun: 0xffeec4, light: 0xffe4b8, intensity: 3.6 },
+    { t: 0.67, top: 0x3a74b8, horizon: 0xffd2a0, bottom: 0xe8b89c, sun: 0xffc87a, light: 0xffc080, intensity: 3.3 },
+    { t: 0.735, top: 0x46589c, horizon: 0xff9a5e, bottom: 0xc27a78, sun: 0xff8e42, light: 0xff9148, intensity: 2.9 },
+    { t: 0.79, top: 0x2a3474, horizon: 0xd56a62, bottom: 0x7d5478, sun: 0xff6a3c, light: 0xff7a50, intensity: 0.55 },
+    { t: 0.86, top: 0x101c48, horizon: 0x4a4c84, bottom: 0x353a66, sun: 0xb0b8ff, light: 0x8fa8ea, intensity: 0.42 },
+    { t: 1, top: 0x0b1638, horizon: 0x2f3f72, bottom: 0x232d55, sun: 0x9fc0ff, light: 0x8fb0f0, intensity: 0.5 },
   ];
   let left = anchors[0];
   let right = anchors[anchors.length - 1];
@@ -1705,30 +1300,71 @@ function timePalette(time) {
   };
 }
 
+const lightDirection = new THREE.Vector3();
+const shadowRight = new THREE.Vector3();
+const shadowUp = new THREE.Vector3();
+const SHADOW_REACH = 210;
 function updateTimeOfDay(delta) {
   if (state.timeMode === 'cycle') state.timeOfDay = wrap01(state.timeOfDay + delta * 0.0012);
   const palette = timePalette(state.timeOfDay);
-  skyMaterial.uniforms.topColor.value.copy(palette.top);
-  skyMaterial.uniforms.horizonColor.value.copy(palette.horizon);
-  skyMaterial.uniforms.bottomColor.value.copy(palette.bottom);
-  skyMaterial.uniforms.sunColor.value.copy(palette.sun);
+  const { uniforms } = skyMaterial;
+  uniforms.topColor.value.copy(palette.top);
+  uniforms.horizonColor.value.copy(palette.horizon);
+  uniforms.bottomColor.value.copy(palette.bottom);
+  uniforms.sunColor.value.copy(palette.sun);
+  uniforms.time.value = state.elapsed;
+  const { overcast } = climate;
+  uniforms.overcast.value = overcast;
   const angle = state.timeOfDay * Math.PI * 2 - Math.PI * 0.5;
-  const sunDirection = new THREE.Vector3(Math.cos(angle), Math.sin(angle), -0.28).normalize();
-  skyMaterial.uniforms.sunDirection.value.copy(sunDirection);
-  sun.position.copy(sunDirection).multiplyScalar(1400);
+  const sunDirection = new THREE.Vector3(Math.cos(angle), Math.sin(angle), -0.42).normalize();
+  const moonDirection = new THREE.Vector3(-Math.cos(angle) * 0.8, Math.max(0.35, -Math.sin(angle)), 0.5).normalize();
+  uniforms.sunDirection.value.copy(sunDirection);
+  uniforms.moonDirection.value.copy(moonDirection);
+  // One directional light plays sun by day and moon by night, dimming through the hand-over.
+  const daylight = sunDirection.y > -0.06;
+  lightDirection.copy(daylight ? sunDirection : moonDirection);
+  if (daylight) lightDirection.setY(Math.max(0.07, lightDirection.y)).normalize();
+  const handover = daylight ? smoothstep(-0.06, 0.05, sunDirection.y) : smoothstep(-0.06, -0.2, sunDirection.y);
   sun.color.copy(palette.light);
-  sun.intensity = palette.intensity * (state.weather === 'storm' ? 0.38 : state.weather === 'rain' ? 0.7 : 1);
+  sun.color.r *= 1 + climate.warmth * 0.05;
+  sun.color.b *= 1 - climate.warmth * 0.1;
+  sun.intensity = palette.intensity * handover * (1 - overcast * 0.72) * (1 - shelter * 0.9);
   state.lightning = Math.max(0, state.lightning - delta * 6);
-  hemisphere.intensity = Math.max(0.18, palette.intensity * 0.72) + state.lightning * 3.2;
-  starField.material.opacity = smoothstep(0.77, 0.91, state.timeOfDay) + (1 - smoothstep(0.07, 0.2, state.timeOfDay));
-  materials.window.emissiveIntensity = 0.55 + starField.material.opacity * 2.15;
-  cloudOcean.material.uniforms.time.value = state.elapsed;
-  cloudOcean.material.uniforms.color.value.copy(palette.bottom).lerp(new THREE.Color(0xffffff), 0.62);
-  cloudOcean.material.uniforms.opacity.value = state.timeOfDay > 0.8 || state.timeOfDay < 0.16 ? 0.45 : 0.78;
-  if (cloudInstances) {
-    cloudInstances.material.color.set(0xffffff).lerp(palette.sun, 0.22);
-    cloudInstances.material.emissive.copy(palette.horizon).lerp(palette.top, 0.15).multiplyScalar(0.36 + palette.intensity * 0.1);
+  const night = smoothstep(0.76, 0.87, state.timeOfDay) + (1 - smoothstep(0.1, 0.2, state.timeOfDay));
+  uniforms.night.value = night;
+  hemisphere.color.copy(palette.top).lerp(palette.horizon, 0.45);
+  hemisphere.groundColor.copy(palette.bottom);
+  hemisphere.intensity = (0.55 + night * 0.7 + state.lightning * 3.2) * (1 - shelter * 0.86);
+  scene.environmentIntensity = (0.72 + night * 0.35) * (1 - shelter * 0.86);
+  starField.material.opacity = night * (1 - overcast);
+  updateGlow(clamp(night + overcast * 0.35, 0, 1));
+  const haze = palette.horizon.clone().lerp(palette.bottom, 0.25);
+  if (overcast) haze.lerp(new THREE.Color().setScalar((haze.r + haze.g + haze.b) / 3 * 0.8), overcast * 0.8);
+  if (climate.tintAmount > 0.01) {
+    const glow = Math.max(haze.r, haze.g, haze.b);
+    const local = climate.tint.clone().multiplyScalar(glow);
+    haze.lerp(local, climate.tintAmount);
+    uniforms.horizonColor.value.lerp(local, climate.tintAmount * 0.7);
   }
+  scene.fog.color.copy(haze);
+  updateCloudLight({ direction: daylight ? sunDirection : moonDirection, light: palette.light.clone().multiplyScalar(palette.intensity * handover * (1 - overcast * 0.72) * 0.42), sky: palette.top.clone().lerp(palette.horizon, 0.5).multiplyScalar(0.95 - overcast * 0.35), ground: palette.bottom.clone().multiplyScalar(0.6), haze, hazeDensity: scene.fog.density * 0.9, flash: state.lightning });
+  environment.update(scene, state.timeOfDay + Math.round(overcast * 6) * 0.5, state.quality === 'low' ? 0.02 : 0.008);
+  shared.time.value = state.elapsed;
+  shared.sunTint.value.copy(sun.color).multiplyScalar(sun.intensity / Math.PI);
+}
+
+// Keep the whole shadow map around whatever the camera is looking at, snapped to whole texels.
+function updateShadowFrame() {
+  shared.sunView.value.copy(lightDirection).transformDirection(camera.matrixWorldInverse);
+  const focus = currentCameraLookAt.clone();
+  const texel = (SHADOW_REACH * 2) / qualityProfiles[state.quality].shadowSize;
+  shadowRight.crossVectors(new THREE.Vector3(0, 1, 0), lightDirection).normalize();
+  shadowUp.crossVectors(lightDirection, shadowRight);
+  const x = focus.dot(shadowRight);
+  const y = focus.dot(shadowUp);
+  focus.addScaledVector(shadowRight, Math.round(x / texel) * texel - x).addScaledVector(shadowUp, Math.round(y / texel) * texel - y);
+  sun.target.position.copy(focus);
+  sun.position.copy(focus).addScaledVector(lightDirection, 700);
 }
 
 function setTimeMode(mode) {
@@ -1934,8 +1570,8 @@ function cameraCompositionForMode(train) {
     desiredCameraPosition.copy(position).add(new THREE.Vector3(0, 250, 120));
     desiredCameraLookAt.copy(position);
   } else if (mode === 6) {
-    desiredCameraPosition.set(0, 2550, 20);
-    desiredCameraLookAt.set(0, 300, 0);
+    desiredCameraPosition.set(150, 7200, 760);
+    desiredCameraLookAt.set(150, 300, 740);
   } else {
     desiredCameraPosition.copy(aurelion.position).add(new THREE.Vector3(100, 52, 115));
     desiredCameraLookAt.copy(aurelion.position);
@@ -2013,6 +1649,23 @@ function resolveCameraOcclusion(target, cameraPosition) {
   }
 }
 
+// Outside views tuck in beside the train and ride through the bore with it.
+function followThroughTunnel(train) {
+  const { cameraMode } = state;
+  const route = routes[train.routeIndex];
+  const offset = cameraMode === 0 ? train.parts[train.parts.length - 1].offset + 24 : cameraMode === 1 ? 0 : 20;
+  const distance = train.u * route.length - offset * train.direction;
+  const depth = tunnelDepth(train.routeIndex, distance);
+  shelter = cameraMode <= 4 ? smoothstep(2, 46, depth) : 0;
+  if (cameraMode === 1 || cameraMode === 2 || cameraMode > 4) return;
+  const weight = smoothstep(-110, -14, depth);
+  if (weight <= 0) return;
+  const here = trackFrameAt(train.routeIndex, distance / route.length);
+  const ahead = trackFrameAt(train.routeIndex, (distance + 62 * train.direction) / route.length);
+  camera.position.lerp(here.position.addScaledVector(here.right, 4.7 * train.direction).addScaledVector(here.up, 8.6), weight);
+  currentCameraLookAt.lerp(ahead.position.addScaledVector(ahead.up, 4.5), weight);
+}
+
 function updateCamera(delta) {
   if (state.debugCamera) {
     const { position, target } = typeof state.debugCamera === 'function' ? state.debugCamera() : state.debugCamera;
@@ -2024,12 +1677,16 @@ function updateCamera(delta) {
   cameraCompositionForMode(train);
   const attached = state.cameraMode === 1 || state.cameraMode === 2;
   if (state.cameraMode === 0 || state.cameraMode === 3) chooseUnblockedVariant(train, delta);
-  if (!attached) resolveCameraOcclusion(desiredCameraLookAt, desiredCameraPosition);
+  if (!attached) { resolveCameraOcclusion(desiredCameraLookAt, desiredCameraPosition); clearTerrain(desiredCameraLookAt, desiredCameraPosition); }
   const damping = attached ? 1 : 1 - Math.exp(-delta * 3.8);
   if (!camera.position.lengthSq()) camera.position.copy(desiredCameraPosition);
   camera.position.lerp(desiredCameraPosition, damping);
-  if (!attached) resolveCameraOcclusion(desiredCameraLookAt, camera.position);
+  if (!attached) {
+    resolveCameraOcclusion(desiredCameraLookAt, camera.position);
+    camera.position.y = Math.max(camera.position.y, terrainHeight(camera.position.x, camera.position.z) + 3.5);
+  }
   currentCameraLookAt.lerp(desiredCameraLookAt, damping);
+  followThroughTunnel(train);
   if (state.cameraShake > 0) {
     camera.position.x += (random() - 0.5) * state.cameraShake;
     camera.position.y += (random() - 0.5) * state.cameraShake;
@@ -2069,17 +1726,24 @@ function showScenicEvent(title, key) {
   state.bannerTimeout = setTimeout(() => dom.eventBanner.classList.add('hidden'), 4300);
 }
 
+const visited = new Set();
 function updateScenicEvents(delta) {
   const train = selectedTrain();
-  if (train.routeIndex === 0 && train.u > 0.5 && train.u < 0.56) showScenicEvent('Cloud Dive · Folded Gardens', `dive-${Math.floor(train.distanceTravelled / routes[0].length)}`);
-  if (train.routeIndex === 1 && train.u > 0.42 && train.u < 0.48) showScenicEvent('The Mountain Spiral', `spiral-${Math.floor(train.distanceTravelled / routes[1].length)}`);
-  if (train.routeIndex === 2 && train.u > 0.31 && train.u < 0.37) showScenicEvent('The Great Sky Bridge', `bridge-${Math.floor(train.distanceTravelled / routes[2].length)}`);
+  const lap = Math.floor(train.distanceTravelled / routes[train.routeIndex].length);
+  const { position } = train.parts[0].root;
+  const distance = train.u * routes[train.routeIndex].length;
+  const tunnel = tunnels.find((candidate) => candidate.routeIndex === train.routeIndex && (train.direction > 0 ? candidate.from - distance : distance - candidate.to) > 0 && (train.direction > 0 ? candidate.from - distance : distance - candidate.to) < 60);
+  const land = landAt(position.x, position.z, 0.92);
+  if (tunnel) showScenicEvent(`${tunnel.land.name} Tunnel`, `tunnel-${tunnel.from}-${lap}`);
+  else if (land && !visited.has(`${land.id}-${lap}`)) { visited.add(`${land.id}-${lap}`); showScenicEvent({ beach: 'Down to the Sea · Coral Coast', frost: 'Into the Snow · Frostpeak Range', pine: 'Among the Pines · Pinewood Highlands', desert: 'Red Rock Country · Amber Canyon', storm: 'Storm Country · Thunder Highlands' }[land.biome], `${land.id}-${lap}`); }
+  else if (train.routeIndex === 2 && !land && train.u > 0.42 && train.u < 0.5) showScenicEvent('The Great Sky Bridge', `bridge-${lap}`);
   state.eventTimer = Math.max(0, state.eventTimer - delta);
 }
 
 function updateCreatures(delta) {
   const train = selectedTrain();
-  const trigger = train.routeIndex === 2 ? smoothstep(0.25, 0.35, train.u) * (1 - smoothstep(0.56, 0.64, train.u)) : 0;
+  const { position: at } = train.parts[0].root;
+  const trigger = train.routeIndex === 2 && train.u > 0.2 && train.u < 0.9 && !landAt(at.x, at.z, 1.22) ? 1 : 0;
   aurelion.userData.eventStrength = THREE.MathUtils.damp(aurelion.userData.eventStrength, trigger, 1.4, delta);
   if (aurelion.userData.eventStrength > 0.04) {
     const pose = poseOnRoute(train.routeIndex, train.u, 0, 0);
@@ -2094,9 +1758,29 @@ function updateCreatures(delta) {
     aurelion.position.lerp(target, 1 - Math.exp(-delta * 0.12));
     aurelion.rotation.y = -angle;
   }
-  aurelion.userData.wings.forEach((wing, index) => { wing.rotation.z += Math.sin(state.elapsed * 1.2 + index) * delta * 0.1; });
-  aurelion.userData.tail.forEach((segment, index) => { segment.position.y = Math.sin(state.elapsed * 0.8 - index * 0.5) * (1 + index * 0.38); segment.position.z = Math.sin(state.elapsed * 0.55 - index * 0.4) * index * 0.7; });
-  worldGroups.details.traverse((object) => { if (object.userData.isWindmill) object.rotation.z -= delta * 0.24; });
+  aurelion.userData.wings.forEach(({ wing, side, pair }) => {
+    const beat = state.elapsed * 0.75 - pair * 0.9;
+    wing.rotation.x = -side * (0.12 + Math.sin(beat) * 0.3);
+    wing.rotation.z = Math.cos(beat) * 0.09;
+  });
+  aurelion.userData.fluke.rotation.z = Math.sin(state.elapsed * 0.75 - 2.2) * 0.32;
+  boats.forEach((boat) => {
+    const { phase, sea, x, z } = boat.userData;
+    const swell = state.elapsed * 0.7 + phase;
+    boat.position.set(x + Math.sin(state.elapsed * 0.03 + phase) * 26, sea + 0.15 + Math.sin(swell) * 0.22, z + Math.cos(state.elapsed * 0.03 + phase) * 26);
+    boat.rotation.set(Math.sin(swell * 0.8) * 0.03, -(state.elapsed * 0.03 + phase), Math.sin(swell * 1.1) * 0.05 + 0.08);
+  });
+  gondolas.forEach(({ cabin, curve, offset }) => {
+    const t = Math.abs((((state.elapsed * 0.006 + offset) % 1) * 2) - 1);
+    curve.getPointAt(t, cabin.position);
+    const heading = curve.getTangentAt(t);
+    cabin.rotation.y = Math.atan2(heading.x, heading.z);
+  });
+  windmillBlades.forEach((blades) => { blades.rotation.z -= delta * 0.5; });
+  airships.forEach((airship) => {
+    const { base, phase } = airship.userData;
+    airship.position.set(base.x + Math.sin(state.elapsed * 0.02 + phase) * 60, base.y + Math.sin(state.elapsed * 0.21 + phase) * 6, base.z + Math.cos(state.elapsed * 0.017 + phase) * 60);
+  });
 }
 
 const mapView = { width: 900, height: 560 };
@@ -2105,6 +1789,7 @@ function mapCoordinates(vector) {
   if (!mapView.bounds) {
     const box = new THREE.Box3();
     routes.forEach((route) => route.curve.getSpacedPoints(200).forEach((point) => box.expandByPoint(point)));
+    lands.forEach((land) => { box.expandByPoint(new THREE.Vector3(land.x - land.radius, 0, land.z - land.radius)); box.expandByPoint(new THREE.Vector3(land.x + land.radius, 0, land.z + land.radius)); });
     mapView.bounds = box;
   }
   const { min, max } = mapView.bounds;
@@ -2150,6 +1835,28 @@ function drawRouteMap() {
   }
   context.globalAlpha = 1;
   context.lineJoin = 'round';
+  lands.forEach((land) => {
+    const centre = mapCoordinates(land);
+    const edge = mapCoordinates({ x: land.x + land.radius, z: land.z });
+    const size = edge.x - centre.x;
+    const [outer, inner] = { beach: ['#3fb4bd', '#f0dba6'], frost: ['#a9c4d8', '#f4f8fd'], pine: ['#2f6b4f', '#5d9468'], desert: ['#b5653c', '#eaa268'], storm: ['#4a5a66', '#7d8c94'] }[land.biome];
+    const fill = context.createRadialGradient(centre.x, centre.y - (land.sea ? size * 0.25 : 0), size * 0.15, centre.x, centre.y, size);
+    fill.addColorStop(0, inner);
+    fill.addColorStop(land.sea ? 0.45 : 0.7, land.sea ? inner : outer);
+    fill.addColorStop(land.sea ? 0.55 : 1, outer);
+    fill.addColorStop(1, outer);
+    context.beginPath();
+    for (let step = 0; step <= 40; step += 1) {
+      const angle = (step / 40) * Math.PI * 2;
+      const wobble = size * (0.96 + 0.06 * Math.sin(angle * 3 + land.x) + 0.035 * Math.sin(angle * 7 + land.z));
+      const [x, y] = [centre.x + Math.cos(angle) * wobble, centre.y + Math.sin(angle) * wobble];
+      if (step) context.lineTo(x, y); else context.moveTo(x, y);
+    }
+    context.fillStyle = fill;
+    context.globalAlpha = 0.72;
+    context.fill();
+    context.globalAlpha = 1;
+  });
 
   routes.forEach((route) => {
     const selected = route.index === selectedTrain().routeIndex;
@@ -2318,7 +2025,7 @@ function updateHUD() {
 function applyQuality(quality) {
   state.quality = quality;
   const profile = qualityProfiles[quality];
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, profile.pixelRatio));
+  pipeline.configure(quality, Math.min(window.devicePixelRatio || 1, profile.pixelRatio));
   renderer.shadowMap.enabled = profile.shadows;
   sun.castShadow = profile.shadows;
   camera.far = profile.drawDistance;
@@ -2437,37 +2144,35 @@ function resizeRenderer() {
   if (state.mapOpen) { sizeRouteMap(); drawRouteMap(); }
   camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
   camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  pipeline.resize();
 }
 
 function initializeRenderer() {
   scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0xcbe4e1, 0.00014);
   camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.2, qualityProfiles[state.quality].drawDistance);
-  renderer = new THREE.WebGLRenderer({ antialias: state.quality !== 'low', powerPreference: 'high-performance', alpha: false, stencil: false });
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, qualityProfiles[state.quality].pixelRatio));
+  renderer = new THREE.WebGLRenderer({ antialias: state.quality === 'low', powerPreference: 'high-performance', alpha: false, stencil: false });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.14;
   renderer.shadowMap.enabled = qualityProfiles[state.quality].shadows;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   dom.world.appendChild(renderer.domElement);
+  pipeline = new RenderPipeline(renderer, scene, camera);
+  pipeline.configure(state.quality, Math.min(window.devicePixelRatio || 1, qualityProfiles[state.quality].pixelRatio));
 
   hemisphere = new THREE.HemisphereLight(0xfff4d1, 0x8a7a6c, 1.12);
-  const painterlyFill = new THREE.AmbientLight(0xffd9b5, 0.28);
   sun = new THREE.DirectionalLight(0xffe0aa, 1.45);
   sun.position.set(-900, 1200, -500);
   sun.castShadow = qualityProfiles[state.quality].shadows;
   sun.shadow.mapSize.setScalar(qualityProfiles[state.quality].shadowSize);
-  sun.shadow.camera.left = -700;
-  sun.shadow.camera.right = 700;
-  sun.shadow.camera.top = 700;
-  sun.shadow.camera.bottom = -700;
+  sun.shadow.camera.left = -SHADOW_REACH;
+  sun.shadow.camera.right = SHADOW_REACH;
+  sun.shadow.camera.top = SHADOW_REACH;
+  sun.shadow.camera.bottom = -SHADOW_REACH;
   sun.shadow.camera.near = 20;
-  sun.shadow.camera.far = 3000;
-  sun.shadow.bias = -0.0003;
-  scene.add(hemisphere, painterlyFill, sun);
+  sun.shadow.camera.far = 1500;
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.12;
+  scene.add(hemisphere, sun, sun.target);
   Object.values(worldGroups).forEach((group) => scene.add(group));
   clock = new THREE.Clock();
 }
@@ -2478,15 +2183,19 @@ async function initialize() {
   if (!canUseWebGL()) throw new Error('WebGL is unavailable. Enable hardware acceleration or use a modern Chrome/Edge browser.');
   setProgress(7, 'Starting the celestial railway engine…');
   initializeRenderer();
+  await Promise.all([loadAssets(renderer, state.quality, (fraction) => setProgress(7 + fraction * 10, 'Unpacking the workshop models…')), loadLands()]);
   createMaterials();
   routes = createRouteDefinitions();
   buildTrackIndex();
+  lands.forEach((land) => land.conform(routes[land.route], world.stations.filter((station) => !station.island && station.size !== 'grand')));
   await yieldFrame();
   setProgress(22, 'Laying three mountain railway lines…');
   createTrackNetwork();
   await yieldFrame();
   setProgress(40, 'Forming the cloud ocean and distant skies…');
   createSkyAndAtmosphere();
+  createClouds();
+  environment = new SkyEnvironment(renderer, skyMaterial);
   await yieldFrame();
   setProgress(57, 'Raising islands, villages and stations…');
   createWorldRegions();
@@ -2500,8 +2209,8 @@ async function initialize() {
     scene, quality: state.quality, islands: islandRecords, platforms: platformRecords, occluders: cameraOccluders,
     trackDistance: horizontalTrackDistance, getNight: () => starField.material.opacity,
   });
-  createWeatherSystem();
-  applyWeather('clear');
+  precipitation = new Precipitation({ low: 700, medium: 1800, high: 4200 }[state.quality], scene);
+  applyWeather('auto');
   await yieldFrame();
   setProgress(94, 'Connecting controls, signals and route map…');
   createDestinationButtons();
@@ -2512,14 +2221,17 @@ async function initialize() {
   updateCamera(1);
   skyDome.position.copy(camera.position);
   skyDome.scale.setScalar(camera.far * 0.9);
-  renderer.render(scene, camera);
+  camera.updateMatrixWorld();
+  updateShadowFrame();
+  cloudField.update(1, 0, camera);
+  pipeline.render();
   setProgress(100, 'Your train is ready at Grand Cloud Junction.');
   dom.start.disabled = false;
   renderer.setAnimationLoop(animate);
   if (import.meta.env.DEV) {
     const problems = auditRailwayClearance();
     window.__CJ_RAIL_AUDIT__ = problems;
-    window.__CJ_DEBUG__ = { trains, stations, state, skyLife, THREE, platforms: platformRecords };
+    window.__CJ_DEBUG__ = { scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, THREE, platforms: platformRecords };
     window.__CJ_LIFE__ = skyLife.counts;
     if (problems.length) console.warn(`Railway clearance: ${problems.length} problems`, problems.slice(0, 20));
   }
@@ -2539,7 +2251,6 @@ function animate() {
     if (Math.floor(state.elapsed * 4) !== Math.floor((state.elapsed - delta) * 4)) updateSignals();
     updateScenicEvents(delta);
   }
-  if (cloudInstances) cloudInstances.rotation.y += delta * 0.0015;
   if (aurelion) updateCreatures(delta);
   if (skyLife) skyLife.update(delta, state.elapsed, camera.position, trainNearPoint);
   updateTimeOfDay(delta);
@@ -2547,15 +2258,21 @@ function animate() {
   updateCamera(delta || 0.016);
   skyDome.position.copy(camera.position);
   skyDome.scale.setScalar(camera.far * 0.9);
+  camera.updateMatrixWorld();
+  updateShadowFrame();
+  cloudField.update(delta, state.elapsed, camera);
+  steam.update(delta, camera);
   updateAudio();
   updateHUD();
   if (state.mapOpen && state.frames % 8 === 0) drawRouteMap();
-  renderer.render(scene, camera);
+  pipeline.render();
   state.frames += 1;
   state.fpsFrames += 1;
   state.fpsTime += frameDelta;
   if (state.fpsTime >= 0.75) {
-    dom.fps.textContent = Math.round(state.fpsFrames / state.fpsTime);
+    const fps = state.fpsFrames / state.fpsTime;
+    dom.fps.textContent = Math.max(1, Math.round(fps));
+    if (state.started) pipeline.adapt(fps);
     state.fpsFrames = 0;
     state.fpsTime = 0;
   }

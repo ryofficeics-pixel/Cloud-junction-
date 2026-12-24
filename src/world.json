@@ -1,0 +1,27 @@
+{
+  "routes": [
+    { "name": "MEADOW LINE", "color": "#e7c26d", "points": [[420,337,8],[700,326,110],[960,306,380],[1120,282,800],[1180,250,1250],[1020,226,1700],[560,220,2080],[0,218,2230],[-520,222,2080],[-960,236,1700],[-1130,256,1250],[-1060,282,820],[-900,306,440],[-660,326,110],[-420,337,6]] },
+    { "name": "CROWN LINE", "color": "#9ad6da", "points": [[420,339,30],[800,356,170],[1500,415,330],[2150,480,800],[2600,540,1600],[2650,590,2600],[2300,625,3600],[1700,645,4350],[900,658,4720],[100,658,4800],[-800,640,4500],[-1700,600,3900],[-2300,565,3200],[-2520,540,2500],[-2450,500,1700],[-2050,440,950],[-1400,385,420],[-800,350,150],[-440,340,38]] },
+    { "name": "TEMPEST LINE", "color": "#cc8f86", "points": [[420,338,-28],[800,332,-220],[1400,318,-620],[2000,306,-1250],[2300,300,-2000],[2150,304,-2700],[1650,325,-3250],[950,362,-3500],[200,392,-3650],[-600,400,-3600],[-1300,398,-3200],[-1800,388,-2500],[-1950,372,-1750],[-1600,354,-1000],[-1050,342,-450],[-700,339,-130],[-420,338,-28]] }
+  ],
+  "stations": [
+    { "name": "Grand Cloud Junction", "route": 0, "at": [0, 0], "size": "grand", "biome": "meadow" },
+    { "name": "Sunset Orchard", "route": 0, "at": [960, 380], "biome": "meadow", "island": [110, 4, 22, 11] },
+    { "name": "Coral Bay", "route": 0, "at": [0, 2230], "biome": "beach" },
+    { "name": "Folded Gardens", "route": 0, "at": [-1130, 1250], "biome": "garden", "island": [135, 4, 28, -12] },
+    { "name": "Mango Tide", "route": 0, "at": [-900, 440], "biome": "mango", "island": [115, 4, 18, 12] },
+    { "name": "Cloud Harbor", "route": 1, "at": [1500, 330], "biome": "meadow", "island": [145, 5, 24, 14] },
+    { "name": "Frost Crown", "route": 1, "at": [1330, 4540], "biome": "frost" },
+    { "name": "Pinewatch", "route": 1, "at": [-2520, 2500], "biome": "pine" },
+    { "name": "Red Mesa", "route": 2, "at": [2250, -2420], "biome": "desert" },
+    { "name": "Thunder Pass", "route": 2, "at": [-560, -3610], "biome": "storm" },
+    { "name": "Celestial Gate", "route": 2, "at": [-1950, -1750], "biome": "meadow", "island": [155, 3, 22, -14] }
+  ],
+  "lands": [
+    { "id": "coast", "name": "Coral Coast", "biome": "beach", "route": 0, "centre": [0, 2130], "radius": 960, "floor": -40, "height": 480, "sea": 209, "tunnels": [[830, 1880, 150]] },
+    { "id": "frost", "name": "Frostpeak Range", "biome": "frost", "route": 1, "centre": [480, 4760], "radius": 1230, "floor": 120, "height": 1200, "tunnels": [[450, 4790, 430]], "gorges": [[-330, 4690, 110]] },
+    { "id": "pine", "name": "Pinewood Highlands", "biome": "pine", "route": 1, "centre": [-2350, 2740], "radius": 900, "floor": 160, "height": 800, "tunnels": [[-2310, 3185, 170]], "gorges": [[-2530, 2130, 90]] },
+    { "id": "canyon", "name": "Amber Canyon", "biome": "desert", "route": 2, "centre": [2130, -2420], "radius": 960, "floor": -40, "height": 720, "tunnels": [[1905, -2985, 170]], "gorges": [[2270, -1880, 110]] },
+    { "id": "moor", "name": "Thunder Highlands", "biome": "storm", "route": 2, "centre": [-640, -3500], "radius": 900, "floor": 20, "height": 900, "tunnels": [[-1130, -3310, 190]], "gorges": [[-160, -3650, 90]] }
+  ]
+}

@@ -20,8 +20,8 @@ function damp(current, target, lambda, delta) { return THREE.MathUtils.lerp(curr
 // Sky whale migration routes, kept in bands clear of railways and station islands.
 // Far islands consult `isNearWhaleRoute` so they are never placed in a whale's way.
 export const whaleRoutes = [
-  { name: 'high-migration', points: ellipse(2350, 2050, 560, 90, 3, 14, 0.2), speed: 8.5, scale: 1.25 },
-  { name: 'cloud-swimmers', points: ellipse(1950, 1850, 120, 52, 2, 12, 1.4, 70), speed: 6.5, scale: 1, calf: true },
+  { name: 'high-migration', points: ellipse(1950, 1480, 640, 70, 3, 14, 0.2), speed: 8.5, scale: 1.25 },
+  { name: 'cloud-swimmers', points: ellipse(720, 660, 96, 24, 2, 12, 1.4, 70), speed: 6.5, scale: 1, calf: true },
   { name: 'junction-pod', points: ellipse(560, 520, 255, 14, 2, 10, 2.6), speed: 5, scale: 0.55 },
 ];
 
@@ -53,9 +53,8 @@ export function createSkyLife(ctx) {
   // ---------------------------------------------------------------------------------------
   // Shared ground helpers
   // ---------------------------------------------------------------------------------------
-  function groundY(island, x, z) {
-    const distance = Math.hypot(x - island.x, z - island.z);
-    return island.y + 0.9 * Math.max(0, 1 - distance / (island.radius * 0.95));
+  function groundY(island) {
+    return island.y + 0.45;
   }
 
   function walkable(island, x, z, clearance) {
