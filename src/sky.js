@@ -189,6 +189,8 @@ export class CloudField {
 
   update(delta, elapsed, camera) {
     cloudUniforms.uTime.value = elapsed;
+    // Cloud cards face the lens, so the map view from far above shows only the cloud floor.
+    this.mesh.visible = camera.position.y < 2600;
     this.timer -= delta;
     if (this.timer > 0) return;
     this.timer = 0.3;
@@ -256,7 +258,7 @@ export function createCloudFloor() {
         #include <colorspace_fragment>
       }`,
   });
-  const floor = new THREE.Mesh(new THREE.CircleGeometry(9000, 48), material);
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(26000, 64), material);
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = 22;
   floor.renderOrder = 3;

@@ -25,3 +25,9 @@ Scenery must respect the railway: city towers, houses and station buildings are 
 - Preserve the existing mobile quality tiers, six-train simulation, independent car following, and graceful WebGL failure path when adding detail.
 - Do not copy identifiable characters, exact vehicles, or exact buildings from any reference.
 
+## Landmasses
+
+- Five large landmasses surround the hub, each with one climate, one palette and one landmark a passenger can name: beach and lighthouse, snow and cable car, pine highlands, red canyon and arches, storm moor and observatory.
+- Lines reach them over open sky, then use the ground: cutting, viaduct or tunnel according to the terrain.
+- Colour stays warm and painterly. Snow shadows are blue, desert shadows red-brown; no landmass is neutral grey.
+- New scenery respects `horizontalTrackDistance`, keeps platforms in view and registers occluders for the cameras.

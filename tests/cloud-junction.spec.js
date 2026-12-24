@@ -129,3 +129,24 @@ test('Android mobile profile keeps touch UI reachable and stable', async ({ brow
   await page.locator('[data-close="mapPanel"]').click();
   expect(errors).toEqual([]);
 });
+
+test('the lines reach every climate, with clear track and tunnels through the mountains', async ({ page }) => {
+  const errors = await collectRuntimeErrors(page);
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: /board the celestial railway/i })).toBeEnabled({ timeout: 25_000 });
+  const world = await page.evaluate(() => {
+    const { lands, tunnels, stations } = window.__CJ_DEBUG__;
+    return {
+      problems: window.__CJ_RAIL_AUDIT__,
+      biomes: lands.map((land) => land.biome).sort(),
+      tunnels: tunnels.length,
+      served: lands.every((land) => stations.some(({ position }) => Math.hypot(position.x - land.x, position.z - land.z) < land.radius)),
+    };
+  });
+  expect(world.problems).toEqual([]);
+  expect(world.biomes).toEqual(['beach', 'desert', 'frost', 'pine', 'storm']);
+  expect(world.tunnels).toBeGreaterThanOrEqual(4);
+  expect(world.served).toBeTruthy();
+  await expect(page.locator('#weatherSelect')).toHaveValue('auto');
+  expect(errors).toEqual([]);
+});

@@ -502,6 +502,7 @@ function createSkyAndAtmosphere() {
 
 function createClouds() {
   cloudField = new CloudField(qualityProfiles[state.quality].clouds, range, horizontalTrackDistance);
+  if (state.quality !== 'low') { boreLight = new THREE.PointLight(0xffc98a, 0, 90, 1.6); scene.add(boreLight); }
   steam = new Steam(state.quality === 'low' ? 26 : 60);
   worldGroups.clouds.add(cloudField.mesh, steam.mesh);
 }
@@ -620,7 +621,6 @@ function createFloatingIsland(options) {
     addTreePlacement(group, local.setY(TURF), range(0.62, 1.15) * (radius > 120 ? 1.15 : 1), treeType);
   }
   scatterGroundCover(group, position, radius, biome, Boolean(landmark || options.hub));
-  if (landmark) group.add(createLabelSprite(landmark, Math.max(18, radius * 0.25), new THREE.Vector3(0, 28, 0)));
   return group;
 }
 
@@ -866,7 +866,7 @@ function createWorldRegions() {
       trees: Math.floor(range(2, 10)),
     });
   }
-  createFloatingIsland({ hub: true, position: new THREE.Vector3(0, HUB_GROUND_Y - 0.2, 0), radius: 265, depth: 205, biome: 'meadow', houses: 10, trees: 44 });
+  createFloatingIsland({ hub: true, position: new THREE.Vector3(0, HUB_GROUND_Y - 0.2, 0), radius: 265, depth: 205, biome: 'meadow', houses: 26, trees: 90 });
   createGrandSkyCity();
   createVegetationInstances();
   createWindmillsAndObservatories();
@@ -1260,6 +1260,7 @@ function applyWeather(weather) {
 
 // How far the viewer is inside a tunnel: 0 in daylight, 1 deep in the bore.
 let shelter = 0;
+let boreLight;
 function updateWeather(delta) {
   updateClimate(camera.position, delta);
   const high = Math.max(0, camera.position.y - 1100) / 700;
@@ -1570,8 +1571,10 @@ function cameraCompositionForMode(train) {
     desiredCameraPosition.copy(position).add(new THREE.Vector3(0, 250, 120));
     desiredCameraLookAt.copy(position);
   } else if (mode === 6) {
-    desiredCameraPosition.set(150, 7200, 760);
-    desiredCameraLookAt.set(150, 300, 740);
+    const tangent = Math.tan((camera.fov * Math.PI) / 360);
+    const height = Math.max(6000 / tangent, 4100 / (tangent * camera.aspect));
+    desiredCameraPosition.set(150, height, 640);
+    desiredCameraLookAt.set(150, 300, 620);
   } else {
     desiredCameraPosition.copy(aurelion.position).add(new THREE.Vector3(100, 52, 115));
     desiredCameraLookAt.copy(aurelion.position);
@@ -1679,7 +1682,8 @@ function updateCamera(delta) {
   if (state.cameraMode === 0 || state.cameraMode === 3) chooseUnblockedVariant(train, delta);
   if (!attached) { resolveCameraOcclusion(desiredCameraLookAt, desiredCameraPosition); clearTerrain(desiredCameraLookAt, desiredCameraPosition); }
   const damping = attached ? 1 : 1 - Math.exp(-delta * 3.8);
-  if (!camera.position.lengthSq()) camera.position.copy(desiredCameraPosition);
+  // Cut rather than fly when the next view is across the map.
+  if (state.cameraMode !== 6 && camera.position.distanceToSquared(desiredCameraPosition) > 700 * 700) { camera.position.copy(desiredCameraPosition); currentCameraLookAt.copy(desiredCameraLookAt); }
   camera.position.lerp(desiredCameraPosition, damping);
   if (!attached) {
     resolveCameraOcclusion(desiredCameraLookAt, camera.position);
@@ -1692,7 +1696,15 @@ function updateCamera(delta) {
     camera.position.y += (random() - 0.5) * state.cameraShake;
     state.cameraShake = Math.max(0, state.cameraShake - delta * 1.4);
   }
+  if (state.cameraMode === 6) currentCameraLookAt.set(camera.position.x, 300, camera.position.z - 20);
   camera.lookAt(currentCameraLookAt);
+  const reach = Math.max(qualityProfiles[state.quality].drawDistance, camera.position.y * 1.5);
+  if (Math.abs(camera.far - reach) > 50) { camera.far = reach; camera.updateProjectionMatrix(); }
+  if (boreLight) {
+    boreLight.intensity = shelter * 150;
+    boreLight.position.copy(camera.position).lerp(currentCameraLookAt, 0.22);
+    boreLight.position.y += 1.6;
+  }
 }
 
 function setCameraMode(mode) {
@@ -2087,7 +2099,7 @@ function bindInterface() {
   window.addEventListener('pointerup', stopHorn);
 
   dom.quality.value = state.quality;
-  dom.quality.addEventListener('change', () => applyQuality(dom.quality.value));
+  dom.quality.addEventListener('change', () => { state.qualityChosen = true; applyQuality(dom.quality.value); });
   dom.weather.addEventListener('change', () => applyWeather(dom.weather.value));
   dom.time.addEventListener('change', () => setTimeMode(dom.time.value));
   dom.cinematic.addEventListener('change', () => { state.cinematics = dom.cinematic.checked; });
@@ -2272,7 +2284,11 @@ function animate() {
   if (state.fpsTime >= 0.75) {
     const fps = state.fpsFrames / state.fpsTime;
     dom.fps.textContent = Math.max(1, Math.round(fps));
-    if (state.started) pipeline.adapt(fps);
+    if (state.started && pipeline.adapt(fps) && !state.qualityChosen && state.quality !== 'low') {
+      applyQuality(state.quality === 'high' && fps >= 10 ? 'medium' : 'low');
+      dom.quality.value = state.quality;
+      pipeline.slow = 0;
+    }
     state.fpsFrames = 0;
     state.fpsTime = 0;
   }

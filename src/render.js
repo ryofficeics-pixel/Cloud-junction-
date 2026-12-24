@@ -74,12 +74,17 @@ export class RenderPipeline {
     this.bloom.setSize(width * ratio * 0.5, height * ratio * 0.5);
   }
 
-  /** Dynamic resolution: trade pixels for smoothness when the GPU falls behind. */
+  /**
+   * Dynamic resolution: trade pixels for smoothness when the GPU falls behind. Returns true when
+   * fewer pixels no longer help and the caller should drop a quality tier.
+   */
   adapt(fps) {
+    if (fps < 10 && this.scale > 0.56) { this.scale = 0.55; this.slow = 0; this.resize(); return false; }
     this.slow = fps < 26 ? this.slow + 1 : 0;
     this.fast = fps > 54 ? this.fast + 1 : 0;
     if (this.slow >= 3 && this.scale > 0.56) { this.scale = Math.max(0.55, this.scale - 0.15); this.slow = 0; this.resize(); }
     else if (this.fast >= 14 && this.scale < 1) { this.scale = Math.min(1, this.scale + 0.1); this.fast = 0; this.resize(); }
+    return this.scale < 0.56 && fps < 20 && this.slow >= (fps < 10 ? 2 : 6);
   }
 
   render() {

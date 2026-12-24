@@ -173,7 +173,7 @@ function cableway(land, home, { batch, group, range, trackDistance, gondolas, ge
     const x = start.x + Math.cos(angle) * reach;
     const z = start.z + Math.sin(angle) * reach;
     const y = land.heightAt(x, z);
-    if (y > start.y + 90 && y < start.y + 330 && Math.hypot(x - land.x, z - land.z) < land.radius * 0.85 && trackDistance(x, y, z, 300, 120) > 90 && (!summit || y > summit.y)) summit = new THREE.Vector3(x, y, z);
+    if (y > start.y + 90 && y < start.y + 330 && Math.hypot(x - land.x, z - land.z) < land.radius * 0.85 && trackDistance(x, y, z, 300, 120) > 90 && [0, 1, 2, 3, 4, 5].every((step) => trackDistance(start.x + ((x - start.x) * step) / 6, y, start.z + ((z - start.z) * step) / 6, 700, 120) > 40) && (!summit || y > summit.y)) summit = new THREE.Vector3(x, y, z);
   }
   if (!summit) return;
   const along = summit.clone().sub(start);

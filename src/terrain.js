@@ -170,6 +170,31 @@ class Land {
         }
       }
     }
+    if (this.sea) this.fillPuddles();
+  }
+
+  /** Raise hollows below sea level that the open sea cannot reach, so no stray water shows inland. */
+  fillPuddles() {
+    const { size, heights, sea } = this;
+    const reached = new Uint8Array(size * size);
+    const queue = [];
+    const visit = (index) => { if (!reached[index] && heights[index] < sea + 0.3) { reached[index] = 1; queue.push(index); } };
+    const rim = (this.radius * 0.72) / this.cell;
+    for (let index = 0; index < size * size; index += 1) if (Math.hypot((index % size) - size / 2, Math.floor(index / size) - size / 2) > rim) visit(index);
+    while (queue.length) {
+      const index = queue.pop();
+      const column = index % size;
+      if (column > 0) visit(index - 1);
+      if (column < size - 1) visit(index + 1);
+      if (index >= size) visit(index - size);
+      if (index < size * (size - 1)) visit(index + size);
+    }
+    for (let index = 0; index < size * size; index += 1) {
+      const column = index % size;
+      const row = Math.floor(index / size);
+      const beside = reached[index] || (column && reached[index - 1]) || (column < size - 1 && reached[index + 1]) || (row && reached[index - size]) || (row < size - 1 && reached[index + size]);
+      if (!beside && heights[index] < sea + 1.6) heights[index] = sea + 1.6 + Math.max(-1, (heights[index] - sea - 1.6) * 0.08);
+    }
   }
 
   build(group, quality) {
@@ -379,7 +404,7 @@ class Land {
 
 const TINTS = {
   beach: { grass: 'c9ef9a', rock: 'ffeccf', strata: 0 }, frost: { grass: 'b9cbb4', rock: 'c3cbd8', strata: 0, saturation: 0.25 }, pine: { grass: 'a8d08a', rock: 'dcdad2', strata: 0, saturation: 0.6 },
-  desert: { grass: 'ffffff', rock: 'ee9a63', strata: 1, sand: 'f2ab6e' }, storm: { grass: '97ad8a', rock: '9aa2ac', strata: 0, saturation: 0.3 },
+  desert: { grass: 'ffffff', rock: 'ee9a63', strata: 1, sand: 'f2ab6e' }, storm: { grass: 'aa9f8e', rock: '9aa2ac', strata: 0, saturation: 0.3 },
 };
 
 function terrainMaterial(land, quality) {
@@ -596,7 +621,7 @@ function boreMaterial(length) {
   material.side = THREE.DoubleSide;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uLength = { value: length };
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vBore;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBore = uv;').replace('#include <uv_vertex>', '#include <uv_vertex>\n#ifdef USE_MAP\nvMapUv /= 5.0;\n#endif\n#ifdef USE_NORMALMAP\nvNormalMapUv /= 5.0;\n#endif');
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vBore;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBore = uv;').replace('#include <uv_vertex>', '#include <uv_vertex>\n#ifdef USE_MAP\nvMapUv /= 2.6;\n#endif\n#ifdef USE_NORMALMAP\nvNormalMapUv /= 2.6;\n#endif');
     shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vBore;\nuniform float uLength;')
       .replace('#include <aomap_fragment>', `
         float inside = min(vBore.x, uLength - vBore.x);
@@ -604,7 +629,7 @@ function boreMaterial(length) {
         reflectedLight.indirectDiffuse *= 0.04 + 0.8 * daylight; reflectedLight.indirectSpecular *= 0.05 + daylight; reflectedLight.directDiffuse *= 0.1 + 0.9 * daylight;
         float along = abs(fract(vBore.x / 24.0) - 0.5) * 24.0;
         float pool = exp(-along * along / 26.0);
-        totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.6, 0.27) * (0.1 + 1.25 * pool) * smoothstep(-2.0, 7.0, 13.0 - abs(vBore.y - 14.0) * 0.55);`);
+        totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.68, 0.38) * (0.07 + 0.95 * pool) * smoothstep(-2.0, 7.0, 13.0 - abs(vBore.y - 14.0) * 0.55);`);
   };
   material.customProgramCacheKey = () => 'bore';
   return material;
