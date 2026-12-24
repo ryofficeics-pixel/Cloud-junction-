@@ -40,39 +40,62 @@ export function isNearWhaleRoute(position, clearance) {
 }
 
 export function createSkyLife(ctx) {
-  const { scene, quality, islands, platforms, trackDistance, occluders, getNight } = ctx;
+  const { scene, quality, islands, lands, stations, platforms, trackDistance, occluders, getNight } = ctx;
   const low = quality === 'low';
   const shadows = quality !== 'low';
   const group = new THREE.Group();
   group.name = 'sky-life';
   scene.add(group);
 
-  const lambert = (color, extra = {}) => new THREE.MeshLambertMaterial({ color, ...extra });
+  // Standard material, so living things pick up the same sky light as the scenery.
+  const matte = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...extra });
   const glowMaterial = new THREE.MeshBasicMaterial({ color: 0x9ff3e4, transparent: true, opacity: 0.2 });
 
   // ---------------------------------------------------------------------------------------
   // Shared ground helpers
   // ---------------------------------------------------------------------------------------
-  function groundY(island) {
-    return island.y + 0.45;
+  function groundY(island, x, z) {
+    return island.land ? island.land.heightAt(x, z) - 0.04 : island.y + 0.45;
   }
 
   function walkable(island, x, z, clearance) {
     const distance = Math.hypot(x - island.x, z - island.z);
     if (distance > island.radius * 0.72) return false;
-    if (trackDistance(x, island.y + 3, z, 25, 40) < clearance) return false;
+    const level = island.land ? island.land.heightAt(x, z) : island.y;
+    if (island.land && (level < (island.land.sea ?? -Infinity) + 0.8 || island.land.normalAt(x, z).y < 0.86)) return false;
+    if (island.land?.blocked(x, z)) return false;
+    if (trackDistance(x, level + 3, z, 25, 40) < clearance) return false;
     // Never walk into (or under) a platform.
     if (platforms.some((platform) => {
       const dx = x - platform.center.x;
       const dz = z - platform.center.z;
       return Math.abs(dx * platform.tangent.x + dz * platform.tangent.z) < platform.length / 2 + 4 && Math.abs(dx * platform.toward.x + dz * platform.toward.z) < platform.width / 2 + 4;
     })) return false;
-    return occluders.every((occluder) => Math.hypot(occluder.x - x, occluder.z - z) > occluder.radius + 1.2 || occluder.top < island.y || occluder.bottom > island.y + 6);
+    return occluders.every((occluder) => Math.hypot(occluder.x - x, occluder.z - z) > occluder.radius + 1.2 || occluder.top < level || occluder.bottom > level + 6);
   }
 
+  // Patches of open ground on the large landmasses: one village round each station, and pastures
+  // beside the line where wildlife is easily seen from the train.
+  const villages = [];
+  const pastures = [];
+  lands.forEach((land) => {
+    const station = stations.find(({ position }) => Math.hypot(position.x - land.x, position.z - land.z) < land.radius);
+    if (station) villages.push({ x: station.position.x, z: station.position.z, y: station.position.y, radius: 125, biome: land.biome, land });
+    const open = land.vergeSamples.filter((sample) => !station || Math.hypot(sample.x - station.position.x, sample.z - station.position.z) > 110);
+    const wanted = low ? 3 : 7;
+    for (let index = 0; index < wanted && open.length; index += 1) {
+      const sample = open[Math.floor(((index + 0.5) / wanted) * open.length)];
+      const side = index % 2 ? 1 : -1;
+      const x = sample.x + sample.side.x * 34 * side;
+      const z = sample.z + sample.side.z * 34 * side;
+      pastures.push({ x, z, y: land.heightAt(x, z), radius: 62, biome: land.biome, land });
+    }
+  });
+
   function pathClear(island, from, to, clearance) {
-    for (let step = 1; step <= 4; step += 1) {
-      const t = step / 5;
+    const steps = island.land ? Math.ceil(Math.hypot(to.x - from.x, to.z - from.z) / 1.8) : 5;
+    for (let step = 1; step < steps; step += 1) {
+      const t = step / steps;
       if (!walkable(island, THREE.MathUtils.lerp(from.x, to.x, t), THREE.MathUtils.lerp(from.z, to.z, t), clearance)) return false;
     }
     return walkable(island, to.x, to.z, clearance);
@@ -149,6 +172,12 @@ export function createSkyLife(ctx) {
       people.push({ kind: 'villager', agent: makeWanderer(island, spot, { clearance: 7, minSpeed: 1.0, maxSpeed: 1.55, reach: [6, 26], idleRange: [1.5, 7], turnRate: 2.6 }) });
     }
   });
+  villages.forEach((village) => {
+    for (let index = 0; index < (low ? 5 : 14); index += 1) {
+      const spot = randomSpot(village, 7);
+      if (spot) people.push({ kind: 'villager', agent: makeWanderer(village, spot, { clearance: 7, minSpeed: 1.0, maxSpeed: 1.55, reach: [6, 26], idleRange: [1.5, 7], turnRate: 2.6 }) });
+    }
+  });
   platforms.forEach((platform) => {
     const count = platform.grand ? (low ? 4 : 8) : (low ? 1 : 2);
     for (let index = 0; index < count; index += 1) {
@@ -178,7 +207,7 @@ export function createSkyLife(ctx) {
   };
   const personCount = Math.max(1, people.length);
   const instanced = (geometry, count) => {
-    const mesh = new THREE.InstancedMesh(geometry, lambert(0xffffff), count);
+    const mesh = new THREE.InstancedMesh(geometry, matte(0xffffff), count);
     mesh.frustumCulled = false;
     mesh.castShadow = shadows;
     group.add(mesh);
@@ -309,9 +338,9 @@ export function createSkyLife(ctx) {
     }
   });
   const sheepCount = Math.max(1, sheep.length);
-  const sheepBody = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.62, 1), lambert(0xffffff, { flatShading: true }), sheepCount);
-  const sheepHead = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 8, 6), lambert(0x2f2a28), sheepCount);
-  const sheepLeg = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.06, 0.05, 0.5, 5).translate(0, -0.25, 0), lambert(0x2f2a28), sheepCount * 4);
+  const sheepBody = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.62, 1), matte(0xffffff, { flatShading: true }), sheepCount);
+  const sheepHead = new THREE.InstancedMesh(new THREE.SphereGeometry(0.24, 8, 6), matte(0x2f2a28), sheepCount);
+  const sheepLeg = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.06, 0.05, 0.5, 5).translate(0, -0.25, 0), matte(0x2f2a28), sheepCount * 4);
   [sheepBody, sheepHead, sheepLeg].forEach((mesh) => { mesh.frustumCulled = false; mesh.castShadow = shadows; group.add(mesh); });
   sheep.forEach((animal, index) => sheepBody.setColorAt(index, color.set(animal.black ? 0x4a403a : 0xf3eee2)));
 
@@ -341,12 +370,186 @@ export function createSkyLife(ctx) {
   }
 
   // ---------------------------------------------------------------------------------------
+  // Wildlife of the landmasses: one instanced four-legged rig, proportioned per species
+  // ---------------------------------------------------------------------------------------
+  const species = {
+    // body [width, height, length], leg length, neck [length, lean], head size
+    reindeer: { coat: [0x8a705c, 0x9c8570], pale: 0xe9e2d6, body: [0.42, 0.46, 0.9], leg: 0.95, neck: [0.72, 0.75], head: 0.2, antlers: 1.1, pace: [0.7, 1.1], herd: 6, scale: 1.35 },
+    deer: { coat: [0xa8683c, 0xb87a48], pale: 0xf0dcc0, body: [0.36, 0.42, 0.82], leg: 0.98, neck: [0.78, 0.55], head: 0.18, antlers: 0.75, pace: [0.8, 1.3], herd: 5, scale: 1.3 },
+    camel: { coat: [0xc99a5e, 0xb98a50], pale: 0xd9b07a, body: [0.52, 0.58, 1.05], leg: 1.35, neck: [1.15, 0.6], head: 0.22, hump: 0.44, pace: [0.8, 1.2], herd: 5, scale: 1.4 },
+    cattle: { coat: [0xa8542c, 0x8c4526, 0x3a2c26], pale: 0xc87a48, body: [0.62, 0.66, 1.1], leg: 0.72, neck: [0.5, 1.15], head: 0.3, horns: 0.55, pace: [0.4, 0.7], herd: 6, scale: 1.35 },
+    goat: { coat: [0xf1eadc, 0xb89a78, 0x6b5a4c], pale: 0xf6f0e4, body: [0.32, 0.36, 0.62], leg: 0.6, neck: [0.46, 0.6], head: 0.17, horns: 0.28, pace: [0.7, 1.1], herd: 5, scale: 1.2 },
+  };
+  const homeSpecies = { frost: 'reindeer', pine: 'deer', desert: 'camel', storm: 'cattle', beach: 'goat' };
+  const wildlife = [];
+  pastures.forEach((pasture) => {
+    const kind = species[homeSpecies[pasture.biome]];
+    const patch = randomSpot(pasture, 11);
+    if (!patch) return;
+    for (let index = 0; index < (low ? 3 : kind.herd); index += 1) {
+      const x = patch.x + range(-14, 14);
+      const z = patch.z + range(-14, 14);
+      if (!walkable(pasture, x, z, 10)) continue;
+      const agent = makeWanderer(pasture, new THREE.Vector3(x, groundY(pasture, x, z), z), { clearance: 10, minSpeed: kind.pace[0], maxSpeed: kind.pace[1], reach: [4, 18], idleRange: [3, 11], turnRate: 1.3 });
+      const young = index > 1 && random() < 0.22;
+      wildlife.push({ kind, agent, graze: random(), young, crowned: !young && random() < 0.6, scale: kind.scale * range(0.92, 1.1) * (young ? 0.6 : 1) });
+    }
+  });
+  const beastCount = Math.max(1, wildlife.length);
+  const beastPart = (geometry, perAnimal) => instanced(geometry, beastCount * perAnimal);
+  const beastBody = beastPart(new THREE.SphereGeometry(1, 12, 8), 1);
+  const beastHump = beastPart(new THREE.SphereGeometry(1, 8, 6), 1);
+  const beastNeck = beastPart(new THREE.CylinderGeometry(0.62, 1, 1, 7).translate(0, 0.5, 0), 1);
+  const beastHead = beastPart(new THREE.SphereGeometry(1, 8, 6), 2);
+  const beastTail = beastPart(new THREE.ConeGeometry(0.09, 0.4, 5).rotateX(Math.PI).translate(0, -0.2, 0), 1);
+  const beastEar = beastPart(new THREE.ConeGeometry(0.3, 1, 4).translate(0, 0.5, 0), 2);
+  const beastLeg = beastPart(new THREE.CylinderGeometry(0.105, 0.06, 1, 6).translate(0, -0.5, 0), 4);
+  // Antlers and horns: a main beam with two tines, and a plain curved-back horn.
+  const beastCrown = beastPart(new THREE.CylinderGeometry(0.018, 0.045, 1, 5).translate(0, 0.5, 0), 6);
+  const beastMeshes = [beastBody, beastHump, beastNeck, beastHead, beastTail, beastEar, beastLeg, beastCrown];
+  wildlife.forEach(({ kind }, index) => {
+    const coat = new THREE.Color(pick(kind.coat));
+    const dark = coat.clone().multiplyScalar(0.62);
+    const pale = new THREE.Color(kind.pale);
+    beastBody.setColorAt(index, coat);
+    beastHump.setColorAt(index, coat);
+    beastNeck.setColorAt(index, kind.antlers ? pale : coat);
+    beastHead.setColorAt(index * 2, coat);
+    beastHead.setColorAt(index * 2 + 1, dark);
+    beastTail.setColorAt(index, pale);
+    for (let ear = 0; ear < 2; ear += 1) beastEar.setColorAt(index * 2 + ear, coat);
+    for (let leg = 0; leg < 4; leg += 1) beastLeg.setColorAt(index * 4 + leg, dark);
+    for (let tine = 0; tine < 6; tine += 1) { beastCrown.setColorAt(index * 6 + tine, color.set(0xd9c7a4)); beastCrown.setMatrixAt(index * 6 + tine, hidden); }
+    beastHump.setMatrixAt(index, hidden);
+  });
+
+  function updateWildlife(delta, elapsed, cameraPosition) {
+    let moved = false;
+    wildlife.forEach((animal, index) => {
+      const { agent, kind } = animal;
+      if (agent.position.distanceToSquared(cameraPosition) > 750 * 750) return;
+      moved = true;
+      updateWanderer(agent, delta);
+      const resting = agent.speed < 0.08;
+      animal.graze = damp(animal.graze, resting && Math.sin(elapsed * 0.4 + index * 1.9) > -0.2 ? 1 : 0, 1.6, delta);
+      agent.phase += (delta * agent.speed * 4.2) / kind.leg;
+      const swing = Math.sin(agent.phase) * 0.5 * Math.min(1, agent.speed / 0.5);
+      const [width, height, length] = kind.body;
+      const { leg, neck: [reach, lean] } = kind;
+      tempEuler.set(0, agent.heading, 0, 'YXZ');
+      root.compose(agent.position, tempQuaternion.setFromEuler(tempEuler), tempScale.setScalar(animal.scale));
+      const back = leg + height * 0.72 + Math.abs(Math.cos(agent.phase)) * 0.03 * Math.min(1, agent.speed);
+      setPart(beastBody, index, 0, back, 0, 0, 0, 0, width, height, length);
+      if (kind.hump) setPart(beastHump, index, 0, back + height * 0.85, -0.1, 0, 0, 0, width * 0.62, kind.hump, length * 0.42);
+      // The neck pivots at the shoulder, from alert to grazing.
+      const tilt = THREE.MathUtils.lerp(lean, Math.PI - 0.95, animal.graze) + Math.sin(agent.phase * 2) * 0.03;
+      const shoulderY = back + height * 0.35;
+      const shoulderZ = length * 0.72;
+      const long = reach * (1 + animal.graze * 0.18);
+      setPart(beastNeck, index, 0, shoulderY, shoulderZ, tilt, 0, 0, width * 0.52, long, width * 0.62);
+      const headY = shoulderY + Math.cos(tilt) * long;
+      const headZ = shoulderZ + Math.sin(tilt) * long;
+      const look = agent.look * 0.5 * (1 - animal.graze);
+      const nod = 0.3 + animal.graze * 0.75 + (animal.graze > 0.6 ? Math.sin(elapsed * 6 + index) * 0.05 : 0);
+      const size = kind.head;
+      const across = Math.sin(look);
+      const ahead = Math.cos(look);
+      setPart(beastHead, index * 2, 0, headY, headZ, nod, look, 0, size * 0.82, size * 0.9, size * 1.25);
+      setPart(beastHead, index * 2 + 1, across * size * 1.35, headY - Math.sin(nod) * size * 1.3, headZ + ahead * Math.cos(nod) * size * 1.35, nod, look, 0, size * 0.5, size * 0.5, size * 0.85);
+      setPart(beastTail, index, 0, back + height * 0.3, -length * 0.95, 0.35 + Math.sin(elapsed * 2.2 + index) * 0.12, 0, Math.sin(elapsed * 3.1 + index * 2) * 0.3);
+      [-1, 1].forEach((sign, pair) => {
+        const flick = Math.sin(elapsed * 1.3 + index * 3 + pair) > 0.94 ? 0.4 : 0;
+        setPart(beastEar, index * 2 + pair, sign * size * 0.62, headY + size * 0.55, headZ - size * 0.35, -0.2, 0, -sign * (0.95 + flick), size, size * 1.25, size * 0.6);
+        if (!animal.crowned) return;
+        const x = sign * size * 0.35;
+        const y = headY + size * 0.75;
+        const z = headZ - size * 0.2;
+        if (kind.antlers) {
+          const beam = kind.antlers;
+          setPart(beastCrown, index * 6 + pair * 3, x, y, z, -0.35, 0, -sign * 0.5, 1, beam, 1);
+          setPart(beastCrown, index * 6 + pair * 3 + 1, x + sign * beam * 0.2, y + beam * 0.38, z - beam * 0.14, 0.75, 0, -sign * 0.3, 0.8, beam * 0.5, 0.8);
+          setPart(beastCrown, index * 6 + pair * 3 + 2, x + sign * beam * 0.33, y + beam * 0.62, z - beam * 0.23, 0.55, 0, sign * 0.35, 0.7, beam * 0.45, 0.7);
+        } else if (kind.horns) {
+          setPart(beastCrown, index * 6 + pair * 3, x, y - size * 0.1, z, 0.1, 0, -sign * 1.25, 1.5, kind.horns, 1.5);
+          setPart(beastCrown, index * 6 + pair * 3 + 1, x + sign * kind.horns * 0.92, y - size * 0.1 + kind.horns * 0.3, z + kind.horns * 0.03, 0.15, 0, -sign * 0.15, 1, kind.horns * 0.6, 1);
+        }
+      });
+      [[-1, 1], [1, 1], [-1, -1], [1, -1]].forEach(([sign, end], step) => setPart(beastLeg, index * 4 + step, sign * width * 0.55, leg * 1.06, end * length * 0.62, sign * end * swing, 0, 0, 1 + width * 0.6, leg * 1.06, 1 + width * 0.6));
+    });
+    if (moved) beastMeshes.forEach((mesh) => { mesh.instanceMatrix.needsUpdate = true; });
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Dolphins leaping in the bay
+  // ---------------------------------------------------------------------------------------
+  const dolphins = [];
+  lands.filter((land) => land.sea).forEach((land) => {
+    const village = villages.find((candidate) => candidate.land === land) || land;
+    const ring = 34;
+    let bay = null;
+    for (let attempt = 0; attempt < 900 && !bay; attempt += 1) {
+      const angle = range(0, TAU);
+      const distance = 110 + (attempt / 900) * 420;
+      const x = village.x + Math.cos(angle) * distance;
+      const z = village.z + Math.sin(angle) * distance;
+      if (Math.hypot(x - land.x, z - land.z) < land.radius * 0.82 && Array.from({ length: 10 }, (_, step) => land.heightAt(x + Math.cos(step * 0.628) * (ring + 8), z + Math.sin(step * 0.628) * (ring + 8))).every((bed) => bed < land.sea - 4)) bay = { x, z };
+    }
+    if (!bay) return;
+    const skin = matte(0x5d7f93);
+    const belly = matte(0xdde8ea);
+    const taper = new THREE.LatheGeometry([[0, -1.7], [0.1, -1.6], [0.2, -1.1], [0.38, -0.4], [0.44, 0.2], [0.36, 0.8], [0.2, 1.15], [0.1, 1.4], [0, 1.5]].map(([x, y]) => new THREE.Vector2(x, y)), 12).rotateX(Math.PI / 2);
+    const fin = new THREE.ConeGeometry(0.28, 0.62, 4).scale(0.22, 1, 1);
+    for (let index = 0; index < (low ? 2 : 5); index += 1) {
+      const body = new THREE.Group();
+      const back = new THREE.Mesh(taper, skin);
+      const under = new THREE.Mesh(taper, belly);
+      under.scale.set(0.86, 0.9, 0.9);
+      under.position.y = -0.09;
+      const dorsal = new THREE.Mesh(fin, skin);
+      dorsal.position.set(0, 0.55, -0.15);
+      dorsal.rotation.x = -0.5;
+      const flukes = new THREE.Group();
+      flukes.position.z = -1.6;
+      [-1, 1].forEach((sign) => {
+        const flipper = new THREE.Mesh(fin, skin);
+        flipper.position.set(sign * 0.42, -0.2, 0.45);
+        flipper.rotation.set(-0.5, 0, -sign * 2.1);
+        const lobe = new THREE.Mesh(fin, skin);
+        lobe.position.set(sign * 0.3, 0, -0.12);
+        lobe.rotation.set(0, sign * 0.5, -sign * Math.PI / 2);
+        body.add(flipper);
+        flukes.add(lobe);
+      });
+      body.add(back, under, dorsal, flukes);
+      body.traverse((part) => { if (part.isMesh) part.castShadow = shadows; });
+      body.scale.setScalar(range(1.5, 2));
+      group.add(body);
+      dolphins.push({ body, flukes, bay, sea: land.sea, ring: ring - index * 3.5, angle: -index * 0.16, phase: index * 0.75 });
+    }
+  });
+
+  function updateDolphins(delta, elapsed, cameraPosition) {
+    dolphins.forEach((dolphin) => {
+      const { body, bay, ring } = dolphin;
+      body.visible = Math.hypot(cameraPosition.x - bay.x, cameraPosition.z - bay.z) < 900;
+      dolphin.angle += (delta * 7.5) / ring;
+      const cycle = elapsed * 1.25 + dolphin.phase;
+      const rise = Math.sin(cycle);
+      body.position.set(bay.x + Math.cos(dolphin.angle) * ring, dolphin.sea - 1.1 + rise * 3.4, bay.z + Math.sin(dolphin.angle) * ring);
+      // Nose follows the arc: up on leaving the water, down on re-entry.
+      body.rotation.set(-Math.atan2(Math.cos(cycle) * 4.25, 7.5), -dolphin.angle, 0, 'YXZ');
+      dolphin.flukes.rotation.x = Math.sin(elapsed * 7 + dolphin.phase) * 0.35;
+    });
+  }
+
+  // ---------------------------------------------------------------------------------------
   // Bird flocks
   // ---------------------------------------------------------------------------------------
   const flockCenters = [
     { center: new THREE.Vector3(0, 380, 0), radius: 190 },
     ...islands.filter((island) => island.landmark).slice(0, low ? 2 : 5).map((island) => ({ center: new THREE.Vector3(island.x, island.y + 45, island.z), radius: island.radius * 1.1 })),
   ];
+  villages.slice(0, low ? 2 : 5).forEach((village) => flockCenters.push({ center: new THREE.Vector3(village.x, village.y + 38, village.z), radius: 85 }));
   const birds = [];
   flockCenters.forEach((flock, flockIndex) => {
     flock.angle = range(0, TAU);
@@ -360,11 +563,11 @@ export function createSkyLife(ctx) {
   const wingGeometry = new THREE.BufferGeometry();
   wingGeometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.35, 0, 0, -0.25, 1.05, 0, -0.15], 3));
   wingGeometry.computeVertexNormals();
-  const birdMaterial = new THREE.MeshLambertMaterial({ color: 0xf6f1e6, side: THREE.DoubleSide });
+  const birdMaterial = new THREE.MeshStandardMaterial({ color: 0xf6f1e6, side: THREE.DoubleSide });
   const birdCount = Math.max(1, birds.length);
   const leftWing = new THREE.InstancedMesh(wingGeometry, birdMaterial, birdCount);
   const rightWing = new THREE.InstancedMesh(wingGeometry, birdMaterial, birdCount);
-  const birdBody = new THREE.InstancedMesh(new THREE.SphereGeometry(0.16, 6, 4), lambert(0xe9e2d4), birdCount);
+  const birdBody = new THREE.InstancedMesh(new THREE.SphereGeometry(0.16, 6, 4), matte(0xe9e2d4), birdCount);
   [leftWing, rightWing, birdBody].forEach((mesh) => { mesh.frustumCulled = false; group.add(mesh); });
   const flockPosition = new THREE.Vector3();
   const flockForward = new THREE.Vector3();
@@ -405,9 +608,9 @@ export function createSkyLife(ctx) {
 
   function buildPilot(prone) {
     const pilot = new THREE.Group();
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.3, 1.1, 4, 8), lambert(pick(clothes)));
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), lambert(pick(skins)));
-    const scarf = new THREE.Mesh(new THREE.PlaneGeometry(0.25, 1.6, 1, 6), lambert(pick(hats), { side: THREE.DoubleSide }));
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.3, 1.1, 4, 8), matte(pick(clothes)));
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), matte(pick(skins)));
+    const scarf = new THREE.Mesh(new THREE.PlaneGeometry(0.25, 1.6, 1, 6), matte(pick(hats), { side: THREE.DoubleSide }));
     if (prone) { body.rotation.x = Math.PI / 2; head.position.set(0, 0.05, 0.95); scarf.position.set(0, 0.25, -0.1); scarf.rotation.x = Math.PI / 2; }
     else { head.position.y = 0.95; scarf.position.set(0, 0.6, -0.5); }
     pilot.add(body, head, scarf);
@@ -420,12 +623,12 @@ export function createSkyLife(ctx) {
     const glider = new THREE.Group();
     const wingShape = new THREE.Shape();
     wingShape.moveTo(0, 2.4); wingShape.lineTo(4.6, -0.9); wingShape.quadraticCurveTo(0, -0.2, -4.6, -0.9); wingShape.closePath();
-    const wing = new THREE.Mesh(new THREE.ShapeGeometry(wingShape), lambert(pick(canvasColors), { side: THREE.DoubleSide }));
+    const wing = new THREE.Mesh(new THREE.ShapeGeometry(wingShape), matte(pick(canvasColors), { side: THREE.DoubleSide }));
     wing.rotation.x = Math.PI / 2;
     wing.position.y = 1.6;
-    const keel = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 3.4), lambert(0xc79a48));
+    const keel = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 3.4), matte(0xc79a48));
     keel.position.set(0, 1.55, 0.6);
-    const strutLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.7, 4), lambert(0x5a4636));
+    const strutLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 1.7, 4), matte(0x5a4636));
     strutLeft.position.set(-0.4, 0.8, 0.4); strutLeft.rotation.z = 0.35;
     const strutRight = strutLeft.clone(); strutRight.position.x = 0.4; strutRight.rotation.z = -0.35;
     const pilot = buildPilot(true);
@@ -448,7 +651,7 @@ export function createSkyLife(ctx) {
     const wings = [-1, 1].map((sideSign) => {
       const pivot = new THREE.Group();
       pivot.position.set(sideSign * 0.25, 0.2, 0.3);
-      const feathers = new THREE.Mesh(new THREE.ConeGeometry(0.7, 3.6, 4, 1), lambert(pick(featherColors), { flatShading: true }));
+      const feathers = new THREE.Mesh(new THREE.ConeGeometry(0.7, 3.6, 4, 1), matte(pick(featherColors), { flatShading: true }));
       feathers.rotation.z = -sideSign * Math.PI / 2;
       feathers.scale.set(0.22, 1, 1);
       feathers.position.x = sideSign * 1.8;
@@ -524,20 +727,20 @@ export function createSkyLife(ctx) {
   for (let index = 0; index < mantaCount; index += 1) {
     const manta = new THREE.Group();
     const bodyColor = index % 2 ? 0x4f7584 : 0x6f879b;
-    const body = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), lambert(bodyColor, { flatShading: true }));
+    const body = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), matte(bodyColor, { flatShading: true }));
     body.scale.set(2.4, 0.7, 3.4);
     const wings = [-1, 1].map((sideSign) => {
       const pivot = new THREE.Group();
       pivot.position.x = sideSign * 1.8;
       const shape = new THREE.Shape();
       shape.moveTo(0, 2.2); shape.quadraticCurveTo(sideSign * 4, 1.2, sideSign * 7.5, -1.4); shape.quadraticCurveTo(sideSign * 3, -1.2, 0, -2.6); shape.closePath();
-      const wing = new THREE.Mesh(new THREE.ShapeGeometry(shape, 6), lambert(bodyColor, { side: THREE.DoubleSide }));
+      const wing = new THREE.Mesh(new THREE.ShapeGeometry(shape, 6), matte(bodyColor, { side: THREE.DoubleSide }));
       wing.rotation.x = Math.PI / 2;
       pivot.add(wing);
       manta.add(pivot);
       return { pivot, sideSign };
     });
-    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.02, 7, 4), lambert(0x34505c));
+    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.02, 7, 4), matte(0x34505c));
     tail.rotation.x = Math.PI / 2;
     tail.position.z = -6.2;
     manta.add(body, tail);
@@ -590,8 +793,8 @@ export function createSkyLife(ctx) {
     const length = 64 * scale;
     const spacing = length / whaleProfile.length;
     const geometry = whaleGeometry(back, belly);
-    const skin = new THREE.MeshLambertMaterial({ vertexColors: true });
-    const finMaterial = new THREE.MeshLambertMaterial({ color: back });
+    const skin = new THREE.MeshStandardMaterial({ vertexColors: true });
+    const finMaterial = new THREE.MeshStandardMaterial({ color: back });
     const segments = whaleProfile.map((profile, index) => {
       const segmentGroup = new THREE.Group();
       const radius = 7.2 * scale * profile;
@@ -604,7 +807,7 @@ export function createSkyLife(ctx) {
     });
     const head = segments[0];
     [-1, 1].forEach((sideSign) => {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.45 * scale, 8, 6), lambert(0x1c2328));
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.45 * scale, 8, 6), matte(0x1c2328));
       eye.position.set(sideSign * head.radius * 0.82, -head.radius * 0.1, spacing * 0.3);
       head.group.add(eye);
     });
@@ -692,12 +895,14 @@ export function createSkyLife(ctx) {
     update(delta, elapsed, cameraPosition, trainNear) {
       updatePeople(delta, elapsed, cameraPosition, trainNear);
       updateSheep(delta, elapsed, cameraPosition);
+      updateWildlife(delta, elapsed, cameraPosition);
+      updateDolphins(delta, elapsed, cameraPosition);
       updateBirds(delta, elapsed, cameraPosition);
       updateFlyers(delta, elapsed);
       updateMantas(delta, elapsed);
       updateWhales(delta, elapsed);
     },
-    whales, people, sheep, flyers, mantas,
-    counts: { people: people.length, sheep: sheep.length, birds: birds.length, flyers: flyers.length, mantas: mantas.length, whales: whales.length },
+    whales, people, sheep, wildlife, dolphins, flyers, mantas,
+    counts: { people: people.length, sheep: sheep.length, wildlife: wildlife.length, dolphins: dolphins.length, birds: birds.length, flyers: flyers.length, mantas: mantas.length, whales: whales.length },
   };
 }

@@ -85,6 +85,27 @@ class Land {
     return target.set(this.heightAt(x - step, z) - this.heightAt(x + step, z), step * 2, this.heightAt(x, z - step) - this.heightAt(x, z + step)).normalize();
   }
 
+  /** Trunks and boulders that people and animals walk around. */
+  addObstacle(x, z, radius) {
+    this.obstacles ??= new Map();
+    const key = `${Math.floor(x / 10)},${Math.floor(z / 10)}`;
+    if (!this.obstacles.has(key)) this.obstacles.set(key, []);
+    this.obstacles.get(key).push({ x, z, radius });
+  }
+
+  blocked(x, z) {
+    if (!this.obstacles) return false;
+    const column = Math.floor(x / 10);
+    const row = Math.floor(z / 10);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        const list = this.obstacles.get(`${column + dx},${row + dz}`);
+        if (list?.some((item) => Math.hypot(item.x - x, item.z - z) < item.radius)) return true;
+      }
+    }
+    return false;
+  }
+
   /** Shape the ground around the line and decide where it tunnels or needs a viaduct. */
   conform(route, stations) {
     const step = 3;

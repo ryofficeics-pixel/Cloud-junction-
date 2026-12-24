@@ -150,3 +150,30 @@ test('the lines reach every climate, with clear track and tunnels through the mo
   await expect(page.locator('#weatherSelect')).toHaveValue('auto');
   expect(errors).toEqual([]);
 });
+
+test('people and animals live and move on every landmass', async ({ page }) => {
+  const errors = await collectRuntimeErrors(page);
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: /board the celestial railway/i })).toBeEnabled({ timeout: 25_000 });
+  const life = await page.evaluate(() => {
+    const { lands, skyLife, renderer } = window.__CJ_DEBUG__;
+    renderer.setAnimationLoop(null);
+    return lands.map((land) => ['people', 'wildlife'].map((kind) => {
+      const agents = skyLife[kind].map((being) => being.agent).filter((agent) => agent?.island.land === land);
+      const from = agents.map((agent) => agent.position.clone());
+      for (let step = 0; step < 400; step += 1) skyLife.update(0.05, step * 0.05, agents[0].position, () => false);
+      return {
+        kind, biome: land.biome, count: agents.length,
+        moved: agents.some((agent, index) => agent.position.distanceTo(from[index]) > 1),
+        grounded: agents.every((agent) => Math.abs(agent.position.y - land.heightAt(agent.position.x, agent.position.z)) < 0.3),
+      };
+    })).flat();
+  });
+  expect(life).toHaveLength(10);
+  life.forEach((entry) => {
+    expect(entry.count, `${entry.biome} ${entry.kind}`).toBeGreaterThan(2);
+    expect(entry.moved, `${entry.biome} ${entry.kind} move`).toBeTruthy();
+    expect(entry.grounded, `${entry.biome} ${entry.kind} on the ground`).toBeTruthy();
+  });
+  expect(errors).toEqual([]);
+});

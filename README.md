@@ -55,7 +55,7 @@ Touch controls expose the same functions on mobile. Graphics automatically defau
 - Eight camera modes, live network map, destination selection, day/night cycle, local climates plus five fixed weather modes, and procedural Web Audio
 - Five landmasses with their own terrain, plants, buildings and climate: Coral Coast (beach and sea), Frostpeak Range (snow), Pinewood Highlands (mountain forest), Amber Canyon (desert) and Thunder Highlands (storm)
 - Cuttings, viaducts and lamp-lit tunnels are derived from where each line meets the terrain; the cameras follow the train through the bore
-- Living world (`src/life.js`): villagers wandering the islands, passengers waiting on platforms who wave at passing trains, grazing sheep, bird flocks, hang-glider pilots riding thermals, winged sky folk, manta rays, and sky whales (a migrating giant, a mother and calf swimming through the cloud sea, and a pod circling the junction)
+- Living world (`src/life.js`): villagers wandering the islands, passengers waiting on platforms who wave at passing trains, grazing sheep, wildlife on each landmass (reindeer, deer, camels, highland cattle, goats, and dolphins leaping in Coral Bay), bird flocks, hang-glider pilots riding thermals, winged sky folk, manta rays, and sky whales (a migrating giant, a mother and calf swimming through the cloud sea, and a pod circling the junction)
 - Procedural floating islands, settlements, region stations, layered cloud ocean, instanced vegetation, bridges, waterfalls, and original sky creatures
 
 Vercel configuration is included. Deploying the repository builds `dist/` with `npm run build`.

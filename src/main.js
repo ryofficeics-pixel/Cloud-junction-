@@ -2235,7 +2235,7 @@ async function initialize() {
   setProgress(85, 'Awakening the Aurelion…');
   createAurelion();
   skyLife = createSkyLife({
-    scene, quality: state.quality, islands: islandRecords, platforms: platformRecords, occluders: cameraOccluders,
+    scene, quality: state.quality, lands, stations, islands: islandRecords, platforms: platformRecords, occluders: cameraOccluders,
     trackDistance: horizontalTrackDistance, getNight: () => starField.material.opacity,
   });
   precipitation = new Precipitation({ low: 700, medium: 1800, high: 4200 }[state.quality], scene);
@@ -2260,7 +2260,7 @@ async function initialize() {
   if (import.meta.env.DEV) {
     const problems = auditRailwayClearance();
     window.__CJ_RAIL_AUDIT__ = problems;
-    window.__CJ_DEBUG__ = { updateTrainPhysics, scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, THREE, platforms: platformRecords };
+    window.__CJ_DEBUG__ = { updateTrainPhysics, animate, scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, THREE, platforms: platformRecords };
     window.__CJ_LIFE__ = skyLife.counts;
     if (problems.length) console.warn(`Railway clearance: ${problems.length} problems`, problems.slice(0, 20));
   }
