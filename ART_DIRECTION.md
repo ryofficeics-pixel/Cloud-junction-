@@ -30,4 +30,5 @@ Scenery must respect the railway: city towers, houses and station buildings are 
 - Five large landmasses surround the hub, each with one climate, one palette and one landmark a passenger can name: beach and lighthouse, snow and cable car, pine highlands, red canyon and arches, storm moor and observatory.
 - Lines reach them over open sky, then use the ground: cutting, viaduct or tunnel according to the terrain.
 - Colour stays warm and painterly. Snow shadows are blue, desert shadows red-brown; no landmass is neutral grey.
+- Cabs are workplaces: brass, enamel, worn timber and leather, legible dials and signs of a crew. Every gauge shows real train state and every main lever can be dragged.
 - New scenery respects `horizontalTrackDistance`, keeps platforms in view and registers occluders for the cameras.

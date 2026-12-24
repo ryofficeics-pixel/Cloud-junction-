@@ -33,7 +33,8 @@ PW_CHROMIUM_PATH=/path/to/chromium npm run test:e2e
 - `H`: horn
 - `M`: route map
 - `Esc`: close map / settings
-- Drag: orbit camera
+- Drag: orbit camera; in the cab, look around in any direction
+- In the cab: drag the regulator/power and brake levers, press the whistle cord, horn or reverser; wheel zooms, double-click faces forward, left/right arrows turn your head
 - Mouse wheel: orbit zoom
 
 Touch controls expose the same functions on mobile. Graphics automatically default to Low or Medium on Android-class devices and can be changed in Settings.
@@ -52,6 +53,7 @@ Touch controls expose the same functions on mobile. Graphics automatically defau
 - Three long routes whose loops nest in plan, so no two lines cross at grade; track is level across the hub and every station island
 - In development (`npm run dev`) a railway clearance audit warns in the console if any line cuts through an island or meets another line
 - Simplified block occupancy, signal aspects, collision spacing, station stops, acceleration, braking, grades, and curve speed limits
+- Walk-in detail cabs for all five engine types: working gauges, levers, wipers, firebox and a live route board, with light baked in Cycles
 - Eight camera modes, live network map, destination selection, day/night cycle, local climates plus five fixed weather modes, and procedural Web Audio
 - Five landmasses with their own terrain, plants, buildings and climate: Coral Coast (beach and sea), Frostpeak Range (snow), Pinewood Highlands (mountain forest), Amber Canyon (desert) and Thunder Highlands (storm)
 - Cuttings, viaducts and lamp-lit tunnels are derived from where each line meets the terrain; the cameras follow the train through the bore

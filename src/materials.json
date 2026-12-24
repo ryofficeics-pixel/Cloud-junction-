@@ -57,5 +57,18 @@
   "cactus": {"color": "5f8a4a", "rough": 0.8},
   "driftwood": {"tex": "wood", "color": "c9b69c", "rough": 0.95, "normal": 0.6},
   "sand": {"tex": "sand", "color": "ffffff", "rough": 1.0, "normal": 0.8},
+  "mahogany": {"tex": "wood", "color": "8a4a2c", "rough": 0.42, "normal": 0.35, "coat": 0.5},
+  "enamel": {"color": "2c3a36", "rough": 0.42, "coat": 0.3},
+  "cabpaint": {"color": "f1e2bd", "rough": 0.55},
+  "blackplate": {"color": "24282a", "rough": 0.6, "metal": 0.3},
+  "chequer": {"color": "4b4f50", "rough": 0.5, "metal": 0.7},
+  "bakelite": {"color": "1a1614", "rough": 0.22, "coat": 0.6},
+  "redknob": {"color": "b3261a", "rough": 0.25, "coat": 0.6},
+  "cloth": {"color": "355a6b", "rough": 1.0},
+  "enamelware": {"color": "e9eef0", "rough": 0.25, "coat": 0.7},
+  "water": {"color": "7fc7d6", "rough": 0.05, "emissive": "2c6b78", "glow": 0.25},
+  "dial": {"color": "ffffff", "rough": 0.45, "emissive": "ffc98a", "glow": 0.16},
+  "ember": {"color": "3a0c04", "rough": 1.0, "emissive": "ff6a1c", "glow": 3.2},
+  "cabglass": {"color": "dff1f0", "rough": 0.04, "glass": 0.07},
   "ground": {"color": "ffffff", "rough": 0.95}
 }

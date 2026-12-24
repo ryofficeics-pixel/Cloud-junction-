@@ -48,7 +48,7 @@ export function climateName(position) { return landAt(position.x, position.z, 1.
 /** Rain streaks and drifting snow that wrap around the camera entirely on the GPU. */
 export class Precipitation {
   constructor(count, scene) {
-    this.uniforms = { uTime: { value: 0 }, uAmount: { value: 0 }, uColor: { value: new THREE.Color(1, 1, 1) }, uWind: { value: new THREE.Vector3() }, uScale: { value: 1 } };
+    this.uniforms = { uTime: { value: 0 }, uAmount: { value: 0 }, uColor: { value: new THREE.Color(1, 1, 1) }, uWind: { value: new THREE.Vector3() }, uScale: { value: 1 }, uClear: { value: 0 } };
     const seeds = new Float32Array(count * 2 * 4);
     const ends = new Float32Array(count * 2);
     for (let index = 0; index < count; index += 1) {
@@ -57,7 +57,7 @@ export class Precipitation {
       seeds.set(seed, index * 8 + 4);
       ends[index * 2 + 1] = 1;
     }
-    const head = `attribute vec4 seed; attribute float end; uniform float uTime, uAmount, uScale; uniform vec3 uWind; varying float vFade;
+    const head = `attribute vec4 seed; attribute float end; uniform float uTime, uAmount, uScale, uClear; uniform vec3 uWind; varying float vFade;
       vec3 wrap(vec3 p, float size) { return cameraPosition + mod(p - cameraPosition + size, size * 2.0) - size; }`;
     const fragment = (body) => `uniform vec3 uColor; varying float vFade; void main() { ${body} \n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}`;
     const make = (Kind, vertexShader, fragmentShader, step) => {
@@ -76,19 +76,21 @@ export class Precipitation {
     this.rain = make(THREE.LineSegments, `${head} void main() {
       vec3 velocity = vec3(uWind.x, -58.0 - seed.w * 14.0, uWind.z);
       vec3 p = wrap(seed.xyz * 140.0 + velocity * uTime, 70.0) + velocity * end * 0.034;
-      vFade = step(seed.w, uAmount) * (0.12 + 0.3 * end) * smoothstep(70.0, 20.0, distance(p, cameraPosition));
+      vFade = step(seed.w, uAmount) * (0.12 + 0.3 * end) * smoothstep(70.0, 20.0, distance(p, cameraPosition)) * step(uClear, distance(p, cameraPosition));
       gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0); }`, fragment('gl_FragColor = vec4(uColor, vFade);'), 1);
     this.snow = make(THREE.Points, `${head} void main() {
       vec3 drift = vec3(sin(uTime * 0.7 + seed.w * 40.0) * 2.4 + uWind.x * uTime * 0.35, -(3.4 + seed.w * 2.6) * uTime, cos(uTime * 0.6 + seed.x * 50.0) * 2.4 + uWind.z * uTime * 0.35);
       vec3 p = wrap(seed.xyz * 110.0 + drift, 55.0);
       vec4 view = viewMatrix * vec4(p, 1.0);
       float away = -view.z;
-      vFade = step(fract(seed.w * 7.31), uAmount) * smoothstep(55.0, 30.0, away) * smoothstep(1.0, 5.0, away);
+      vFade = step(fract(seed.w * 7.31), uAmount) * smoothstep(55.0, 30.0, away) * smoothstep(1.0, 5.0, away) * step(uClear, distance(p, cameraPosition));
       gl_PointSize = uScale * (0.12 + 0.14 * seed.w) / max(away, 0.5);
       gl_Position = projectionMatrix * view; }`, fragment('float d = length(gl_PointCoord - 0.5); gl_FragColor = vec4(uColor, vFade * smoothstep(0.5, 0.15, d) * 0.9);'), 2);
   }
 
-  update(elapsed, light, sheltered, pixelHeight, fov) {
+  /** `clear` keeps an indoor camera's surroundings dry, in metres. */
+  update(elapsed, light, sheltered, pixelHeight, fov, clear = 0) {
+    this.uniforms.uClear.value = clear;
     this.uniforms.uTime.value = elapsed;
     this.uniforms.uColor.value.copy(light);
     this.uniforms.uWind.value.set(climate.storm * 20 + 4, 0, climate.storm * 7 + 2);

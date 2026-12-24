@@ -177,3 +177,83 @@ test('people and animals live and move on every landmass', async ({ page }) => {
   });
   expect(errors).toEqual([]);
 });
+
+for (const [index, kind] of [[0, 'steam'], [1, 'streamline'], [3, 'mail'], [4, 'freight'], [5, 'tram']]) {
+  test(`the ${kind} cab turns a full circle and its levers drive the train`, async ({ page }) => {
+    const errors = await collectRuntimeErrors(page);
+    await page.setViewportSize({ width: 1000, height: 640 });
+    await page.goto('/');
+    await page.locator('#qualitySelect').evaluate((select) => { select.value = 'low'; select.dispatchEvent(new Event('change')); });
+    await expect(page.locator('#startButton')).toBeEnabled({ timeout: 25_000 });
+    await page.evaluate((train) => { window.__CJ_DEBUG__.state.selectedTrain = train; }, index);
+    await page.locator('#startButton').click();
+    await expect(page.locator('#loading')).toBeHidden();
+    await page.locator('#cameraButton').click();
+    await expect(page.locator('#cameraLabel')).toHaveText('CAB');
+    await page.waitForFunction(() => window.__CJ_DEBUG__.getCab(), null, { timeout: 30_000 });
+
+    // Drag across empty glass until the driver has looked all the way round.
+    const start = await page.evaluate(() => window.__CJ_DEBUG__.getCab().targetYaw);
+    for (let sweep = 0; sweep < 7; sweep += 1) {
+      await page.evaluate(() => { const cab = window.__CJ_DEBUG__.getCab(); cab.targetPitch = cab.pitch = 1.2; window.__CJ_DEBUG__.animate(); });
+      await page.mouse.move(120, 330);
+      await page.mouse.down();
+      await page.mouse.move(880, 330);
+      await page.mouse.up();
+    }
+    const cab = await page.evaluate((from) => {
+      const { getCab, animate, camera, trains, state, THREE } = window.__CJ_DEBUG__;
+      const view = getCab();
+      const engine = trains[state.selectedTrain].parts[0].root;
+      animate();
+      const eye = engine.worldToLocal(camera.position.clone());
+      const needle = view.moving.find((part) => part.value === 'speed').pivot;
+      return {
+        turned: Math.abs(view.targetYaw - from), mode: state.cameraMode, aboard: eye.distanceTo(new THREE.Vector3(...view.info.eye)),
+        needle: (Math.PI * 0.75 - needle.rotation.z) / (Math.PI * 1.5), speed: (trains[state.selectedTrain].speed * 3.6) / 160,
+        shell: view.body.every(({ mesh, material }) => !mesh.visible || mesh.material !== material),
+      };
+    }, start);
+    expect(cab.turned).toBeGreaterThan(Math.PI * 2);
+    expect(cab.mode).toBe(1);
+    expect(cab.aboard).toBeLessThan(0.05);
+    expect(Math.abs(cab.needle - cab.speed)).toBeLessThan(0.05);
+    expect(cab.shell).toBeTruthy();
+
+    // Face each lever, then pull it with the mouse.
+    for (const [drive, pull, check] of [['throttle', 130, (value) => value < 0.6], ['brake', -130, (value) => value > 0.4]]) {
+      const grip = await page.evaluate((name) => {
+        const { getCab, animate, camera, trains, state, renderer, THREE } = window.__CJ_DEBUG__;
+        renderer.setAnimationLoop(null);
+        const view = getCab();
+        const train = trains[state.selectedTrain];
+        train.auto = false; train.throttle = 1; train.brake = 0; train.speed = 0;
+        animate();
+        const box = new THREE.Box3().setFromObject(view.moving.find((part) => part.drive === name).pivot);
+        const local = train.parts[0].root.worldToLocal(box.getCenter(new THREE.Vector3())).sub(new THREE.Vector3(...view.info.eye));
+        view.yaw = view.targetYaw = Math.atan2(-local.x, -local.z);
+        view.pitch = view.targetPitch = Math.atan2(local.y, Math.hypot(local.x, local.z));
+        animate();
+        camera.updateMatrixWorld();
+        const point = new THREE.Box3().setFromObject(view.moving.find((part) => part.drive === name).pivot).getCenter(new THREE.Vector3()).project(camera);
+        return { x: (point.x + 1) * 500, y: (1 - point.y) * 320 };
+      }, drive);
+      await page.mouse.move(grip.x, grip.y);
+      await page.mouse.down();
+      await page.mouse.move(grip.x, grip.y + pull);
+      await page.mouse.up();
+      const value = await page.evaluate((name) => { const { trains, state } = window.__CJ_DEBUG__; return trains[state.selectedTrain][name]; }, drive);
+      expect(check(value), `${drive} is ${value}`).toBeTruthy();
+    }
+
+    // Leaving puts the closed exterior back.
+    await page.locator('#cameraButton').dispatchEvent('click');
+    const outside = await page.evaluate(() => {
+      const { trains, state, animate, getCab } = window.__CJ_DEBUG__;
+      animate();
+      return { gone: !getCab(), body: trains[state.selectedTrain].cab.body.every(({ mesh, material }) => mesh.visible && mesh.material === material) };
+    });
+    expect(outside).toEqual({ gone: true, body: true });
+    expect(errors).toEqual([]);
+  });
+}

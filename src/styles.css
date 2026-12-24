@@ -191,4 +191,14 @@ button { color: inherit; }
 .loading-footnote { display: none; }
 }
 
+/* In the cab the engine's own levers and gauges take over, so the console shrinks out of their way. */
+.cab-view .drive-console { left: auto; right: 16px; grid-template: auto / auto auto; width: auto; min-height: 0; transform: none; }
+.cab-view .destination-cluster, .cab-view .levers { display: none; }
+.cab-view .speed-cluster, .cab-view .drive-buttons { grid-row: 1; grid-column: auto; }
+.cab-view .desktop-hint { bottom: 140px; }
+@media (max-width: 900px) {
+  .cab-view .drive-console { right: 8px; }
+  .cab-view .train-switcher { bottom: max(8px, env(safe-area-inset-bottom)); }
+}
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; } }

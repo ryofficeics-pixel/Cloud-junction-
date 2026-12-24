@@ -7,6 +7,7 @@ import { RenderPipeline } from './render.js';
 import { buildTunnels, clearTerrain, landAt, lands, loadLands, terrainHeight, tunnelDepth, tunnels } from './terrain.js';
 import { Precipitation, climate, updateClimate } from './climate.js';
 import { furnishLand } from './biomes.js';
+import { Cab, cabNight, loadCab } from './cab.js';
 import world from './world.json';
 
 window.__CJ_MODULE_READY__ = true;
@@ -14,7 +15,7 @@ clearTimeout(window.__CJ_WATCHDOG__);
 
 const $ = (id) => document.getElementById(id);
 const dom = {
-  world: $('world'), loading: $('loading'), progress: $('progressBar'), status: $('loadingStatus'), start: $('startButton'),
+  hint: document.querySelector('.desktop-hint'), world: $('world'), loading: $('loading'), progress: $('progressBar'), status: $('loadingStatus'), start: $('startButton'),
   startupError: $('startupError'), retry: $('retryButton'), hud: $('hud'), fatal: $('fatalError'), fatalMessage: $('fatalMessage'),
   trainName: $('trainName'), region: $('regionName'), altitude: $('altitudeValue'), fps: $('fpsValue'), speed: $('speedValue'),
   trainCounter: $('trainCounter'), operationMode: $('operationMode'), nextStation: $('nextStation'), stationDistance: $('stationDistance'),
@@ -40,7 +41,9 @@ const cameraModes = ['CHASE', 'LOCOMOTIVE POV', 'PASSENGER WINDOW', 'SIDE CINEMA
 const cameraShortLabels = ['CHASE', 'CAB', 'WINDOW', 'SIDE', 'ORBIT', 'AERIAL', 'MAP', 'SKY'];
 const routeNames = world.routes.map((route) => route.name);
 
+const CAB_FOV = 66;
 const state = {
+  cabZoom: CAB_FOV, grip: null,
   quality: initialQuality, started: false, paused: false, selectedTrain: 0, cameraMode: 0, orbitYaw: Math.PI, orbitPitch: 0.26,
   orbitDistance: 56, dragging: false, pointerX: 0, pointerY: 0, weather: 'auto', timeMode: 'cycle', timeOfDay: 0.66,
   cinematics: true, audioEnabled: true, pendingRoute: 0, lastFrame: performance.now(), elapsed: 0, frames: 0, fpsFrames: 0, fpsTime: 0,
@@ -1282,7 +1285,7 @@ function updateWeather(delta) {
   updateClimate(camera.position, delta);
   const high = Math.max(0, camera.position.y - 1100) / 700;
   scene.fog.density = Math.max(climate.density, 0.9 / camera.far) / (1 + high * 1.6);
-  precipitation.update(state.elapsed, hemisphere.color.clone().multiplyScalar(0.75).addScalar(0.25), shelter > 0.15, renderer.domElement.height, camera.fov);
+  precipitation.update(state.elapsed, hemisphere.color.clone().multiplyScalar(0.75).addScalar(0.25), shelter > 0.15, renderer.domElement.height, camera.fov, shownCab ? 4.5 : 0);
   if (random() < delta * 0.07 * climate.storm) {
     state.lightning = 1;
     state.cameraShake = 0.5 * (1 - shelter);
@@ -1551,6 +1554,81 @@ const currentCameraLookAt = new THREE.Vector3();
 
 function localPointToWorld(object, x, y, z) { return object.localToWorld(new THREE.Vector3(x, y, z)); }
 
+const CAB_MODE = 1;
+const VIEW_FOV = 60;
+const stillness = window.matchMedia('(prefers-reduced-motion: reduce)');
+let shownCab = null;
+
+/** Fetch the selected engine's interior ahead of time; the outside view stands in until it arrives. */
+async function prepareCab(train) {
+  if (train.cab || train.cabPending) return;
+  train.cabPending = true;
+  try { train.cab = new Cab(train, await loadCab(train.type)); } catch (error) {
+    console.warn('Cab interior unavailable:', error);
+    train.cabRetry = state.elapsed + 10;
+  }
+  train.cabPending = false;
+}
+
+function cabView(train) {
+  const wanted = state.cameraMode === CAB_MODE && !state.debugCamera;
+  if (wanted && !train.cab && state.elapsed >= (train.cabRetry || 0)) prepareCab(train);
+  const cab = wanted ? train.cab || null : null;
+  if (shownCab !== cab) {
+    shownCab?.show(false);
+    cab?.lookAhead();
+    if (cab && !state.cabHinted) { state.cabHinted = true; showNotice('Drag to look around · drag the levers to drive', 'IN THE CAB'); }
+    if (state.grip) releaseGrip();
+    shownCab = cab;
+  }
+  const fov = cab ? state.cabZoom * (camera.aspect < 0.8 ? 1.25 : 1) : VIEW_FOV;
+  if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
+  if (!cab) return null;
+  cab.show(true, renderer.shadowMap.enabled && sun.castShadow);
+  return cab;
+}
+
+function updateCab(train, cab, delta) {
+  const next = getNextStation(train);
+  const ahead = trackFrameAt(train.routeIndex, train.u).tangent;
+  const { length } = routes[train.routeIndex];
+  const distance = next.routeIndex === train.routeIndex && next.u > train.u ? (next.u - train.u) * length : (1 - train.u) * length;
+  const slope = Math.round((ahead.y / Math.max(0.01, Math.hypot(ahead.x, ahead.z))) * 1000 * train.direction);
+  cab.update(delta, {
+    elapsed: state.elapsed, hour: state.timeOfDay * 24, night: cabNight(), shelter, altitude: train.parts[0].root.position.y,
+    wet: Math.max(climate.rain, climate.snow) > 0.1 && shelter < 0.5, horn: Boolean(activeHorn) || state.grip?.control === 'horn', still: stillness.matches,
+    board: [train.destinationOverride || next.name, `${(distance / 1000).toFixed(distance < 1000 ? 2 : 1)} km`, train.speed > 0.5 ? `${Math.max(1, Math.ceil(distance / train.speed / 60))} min` : 'waiting', slope ? `${slope > 0 ? '+' : '−'}${Math.abs(slope)} ‰` : 'level'],
+  });
+}
+
+function pickControl(event) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, 1 - ((event.clientY - rect.top) / rect.height) * 2), camera);
+  return shownCab.pick(ray);
+}
+
+function takeGrip(event) {
+  const control = pickControl(event);
+  if (!control) return;
+  state.grip = { control };
+  if (control === 'horn') startHorn();
+  if (control === 'reverser') dom.reverseButton.click();
+}
+
+function moveGrip(dy) {
+  const train = selectedTrain();
+  const { control } = state.grip;
+  if (control !== 'throttle' && control !== 'brake') return;
+  train.auto = false;
+  train[control] = clamp(train[control] - dy / 200, 0, 1);
+}
+
+function releaseGrip() {
+  if (state.grip?.control === 'horn') stopHorn();
+  state.grip = null;
+}
+
 function cameraCompositionForMode(train) {
   const locomotive = train.parts[0].root;
   const routePose = getPartPose(train, 0);
@@ -1688,13 +1766,25 @@ function followThroughTunnel(train) {
 
 function updateCamera(delta) {
   if (state.debugCamera) {
+    cabView(selectedTrain());
     const { position, target } = typeof state.debugCamera === 'function' ? state.debugCamera() : state.debugCamera;
     camera.position.copy(position);
     camera.lookAt(target);
     return;
   }
   const train = selectedTrain();
+  const cab = cabView(train);
   cameraCompositionForMode(train);
+  if (cab) {
+    followThroughTunnel(train);
+    updateCab(train, cab, delta);
+    cab.aim(camera, delta, state.elapsed, stillness.matches);
+    currentCameraLookAt.set(0, 0, -60).applyQuaternion(camera.quaternion).add(camera.position);
+    // Tunnel lamps shine on the lining ahead, not into the cab.
+    if (boreLight) { boreLight.intensity = shelter * 150; boreLight.position.copy(localPointToWorld(train.parts[0].root, 0, 8, -24)); }
+    state.cameraShake = 0;
+    return;
+  }
   const attached = state.cameraMode === 1 || state.cameraMode === 2;
   if (state.cameraMode === 0 || state.cameraMode === 3) chooseUnblockedVariant(train, delta);
   if (!attached) { resolveCameraOcclusion(desiredCameraLookAt, desiredCameraPosition); clearTerrain(desiredCameraLookAt, desiredCameraPosition); }
@@ -1724,8 +1814,11 @@ function updateCamera(delta) {
   }
 }
 
+const ORBIT_HINT = document.querySelector('.desktop-hint').textContent;
 function setCameraMode(mode) {
   state.cameraMode = mode;
+  document.body.classList.toggle('cab-view', mode === CAB_MODE);
+  dom.hint.textContent = mode === CAB_MODE ? 'Drag to look around · drag the levers to drive · wheel to zoom · double-click to face forward · C camera · H horn' : ORBIT_HINT;
   dom.cameraLabel.textContent = cameraShortLabels[mode];
   dom.cameraButton.setAttribute('aria-label', `Change camera (current: ${cameraModes[mode].toLowerCase()})`);
   dom.cameraButton.title = cameraModes[mode];
@@ -2072,6 +2165,7 @@ function bindInterface() {
         if (audioSystem?.context.state === 'suspended') await audioSystem.context.resume();
       }
     } catch (error) { console.warn('Audio initialization skipped:', error); }
+    prepareCab(selectedTrain());
     dom.loading.classList.add('is-leaving');
     dom.hud.classList.remove('hidden');
     setTimeout(() => dom.loading.classList.add('hidden'), 900);
@@ -2126,7 +2220,8 @@ function bindInterface() {
     state.dragging = true;
     state.pointerX = event.clientX;
     state.pointerY = event.clientY;
-    if (state.cameraMode !== 4) {
+    if (shownCab) takeGrip(event);
+    else if (state.cameraMode !== 4) {
       // Start orbiting from wherever the camera currently is, so grabbing the view never jumps.
       const offset = camera.position.clone().sub(getPartPose(selectedTrain(), 0).position);
       state.orbitYaw = Math.atan2(offset.x, offset.z);
@@ -2136,16 +2231,30 @@ function bindInterface() {
     renderer.domElement.setPointerCapture(event.pointerId);
   });
   renderer.domElement.addEventListener('pointermove', (event) => {
+    if (shownCab) {
+      if (!state.dragging) { renderer.domElement.style.cursor = pickControl(event) ? 'pointer' : 'grab'; return; }
+      const [dx, dy] = [event.clientX - state.pointerX, event.clientY - state.pointerY];
+      const scale = (camera.fov * Math.PI) / 180 / window.innerHeight * 1.25;
+      if (state.grip) moveGrip(dy); else shownCab.turn(dx * scale, dy * scale);
+      state.pointerX = event.clientX;
+      state.pointerY = event.clientY;
+      return;
+    }
+    renderer.domElement.style.cursor = '';
     if (!state.dragging) return;
     state.orbitYaw -= (event.clientX - state.pointerX) * 0.006;
     state.orbitPitch = clamp(state.orbitPitch + (event.clientY - state.pointerY) * 0.004, -0.2, 1.18);
     state.pointerX = event.clientX;
     state.pointerY = event.clientY;
   });
-  const releasePointer = () => { state.dragging = false; };
+  const releasePointer = () => { state.dragging = false; releaseGrip(); };
   renderer.domElement.addEventListener('pointerup', releasePointer);
   renderer.domElement.addEventListener('pointercancel', releasePointer);
-  renderer.domElement.addEventListener('wheel', (event) => { state.orbitDistance = clamp(state.orbitDistance + event.deltaY * 0.035, 20, 160); }, { passive: true });
+  renderer.domElement.addEventListener('wheel', (event) => {
+    if (shownCab) state.cabZoom = clamp(state.cabZoom + event.deltaY * 0.03, 24, 82);
+    else state.orbitDistance = clamp(state.orbitDistance + event.deltaY * 0.035, 20, 160);
+  }, { passive: true });
+  renderer.domElement.addEventListener('dblclick', () => { shownCab?.lookAhead(); state.cabZoom = CAB_FOV; });
 
   window.addEventListener('keydown', (event) => {
     const train = selectedTrain();
@@ -2156,6 +2265,7 @@ function bindInterface() {
     else if (event.code === 'KeyW' || event.code === 'ArrowUp') { train.auto = false; train.throttle = clamp(train.throttle + 0.08, 0, 1); }
     else if (event.code === 'KeyS' || event.code === 'ArrowDown') { train.auto = false; train.throttle = clamp(train.throttle - 0.08, 0, 1); }
     else if (event.code === 'Space') { event.preventDefault(); train.auto = false; train.brake = 1; }
+    else if (shownCab && (event.code === 'ArrowLeft' || event.code === 'ArrowRight')) shownCab.turn(event.code === 'ArrowLeft' ? 0.16 : -0.16, 0);
     else if (event.code === 'KeyM') openPanel(dom.mapPanel);
   });
   window.addEventListener('keyup', (event) => {
@@ -2260,7 +2370,7 @@ async function initialize() {
   if (import.meta.env.DEV) {
     const problems = auditRailwayClearance();
     window.__CJ_RAIL_AUDIT__ = problems;
-    window.__CJ_DEBUG__ = { updateTrainPhysics, animate, scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, THREE, platforms: platformRecords };
+    window.__CJ_DEBUG__ = { updateTrainPhysics, animate, scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, setCameraMode, getCab: () => shownCab, THREE, platforms: platformRecords };
     window.__CJ_LIFE__ = skyLife.counts;
     if (problems.length) console.warn(`Railway clearance: ${problems.length} problems`, problems.slice(0, 20));
   }
@@ -2290,7 +2400,7 @@ function animate() {
   camera.updateMatrixWorld();
   updateShadowFrame();
   cloudField.update(delta, state.elapsed, camera);
-  steam.update(delta, camera);
+  steam.update(delta, camera, shownCab ? 9 : 0);
   updateAudio();
   updateHUD();
   if (state.mapOpen && state.frames % 8 === 0) drawRouteMap();

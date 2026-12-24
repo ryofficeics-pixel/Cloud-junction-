@@ -298,6 +298,7 @@ def steam(kind='steam'):
         if rr < .8: b.ring('brass', rr * 1.03, .05, (0, cy + r + .2, z), 18, 5)
     for x in (-.28, .28): b.cyl('brass', .15, cy + r, cy + r + .85, 8, (x, 0, 1.9)); b.cyl('steel', .06, cy + r + .8, cy + r + 1.1, 6, (x, 0, 1.9))
     b.cyl('brass', .1, cy + r, cy + r + .9, 8, (.8, -.15, 2.5)); b.ball('brass', .16, (.8, cy + r + .8, 2.5), 8, 5)
+    first = len(b.faces)
     # cab: shaped side sheets, arched windows, curved roof
     for s in (-1, 1):
         with b.at(s * 2.62, 2.9, 5.0, ry=s * math.pi / 2):
@@ -322,6 +323,7 @@ def steam(kind='steam'):
     b.box('paint', (0, 3.6, 7.55), (5.0, 2.3, 1.1), .1); b.box('brass', (0, 4.7, 7.55), (5.1, .1, 1.2), .03)
     for k in range(16): b.ball('coal', .32 + .14 * b.rng.random(), (b.rng.uniform(-2.1, 2.1), 4.85 + .2 * b.rng.random(), 7.35 + .5 * b.rng.random()), 5, 4)
     for x in (-1.9, 1.9): b.ball('tail', .22, (x, 3.2, 8.12), 8, 5)
+    b.cab = (first, len(b.faces))  # lets cabs.py keep only what the driver sees ahead
     # cowcatcher
     for k in range(9):
         x = (k - 4) * .52
@@ -398,6 +400,7 @@ def railcar(kind):
     if kind == 'streamline': panes, yl, yh = [(-1.85, -.98), (-.88, -.06), (.06, .88), (.98, 1.85)], 4.35, 5.35
     elif kind == 'mail': panes, yl, yh = [(-2.2, -1.0), (-.85, .85), (1.0, 2.2)], 4.3, 5.8
     else: panes, yl, yh = [(-2.25, -1.2), (-1.05, 1.05), (1.2, 2.25)], 4.1, 5.95
+    b.surf, b.panes, b.sill, b.head = surf, panes, yl, yh  # the interior in cabs.py follows the same nose
     for xa, xb in panes:
         n = 5
         xs = [xa + (xb - xa) * i / n for i in range(n + 1)]

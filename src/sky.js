@@ -220,7 +220,8 @@ export class Steam {
     Object.assign(puff, { x: origin.x, y: origin.y, z: origin.z, vx: velocity.x + (Math.random() - 0.5) * 1.4, vy: velocity.y + Math.random() * 1.6, vz: velocity.z + (Math.random() - 0.5) * 1.4, age: 0, life: 2.6 + Math.random() * 1.6, size, variant: Math.floor(Math.random() * 6), mirror: Math.random() > 0.5 ? 1 : -1 });
   }
 
-  update(delta, camera) {
+  /** Puffs within `clear` metres fade out, so none billow through a cab. */
+  update(delta, camera, clear = 0) {
     this.puffs.forEach((puff) => {
       puff.age += delta;
       const t = Math.min(1, puff.age / puff.life);
@@ -230,6 +231,7 @@ export class Steam {
       puff.width = puff.size * (1.6 + 9 * Math.sqrt(t)); puff.height = puff.width * 0.78;
       puff.alpha = t >= 1 ? 0 : Math.min(1, puff.age * 7) * (1 - t) ** 1.4 * 0.8;
       puff.order = (puff.x - camera.position.x) ** 2 + (puff.y - camera.position.y) ** 2 + (puff.z - camera.position.z) ** 2;
+      if (clear) puff.alpha *= Math.min(1, Math.max(0, (Math.sqrt(puff.order) - puff.width * 0.5 - clear * 0.4) / clear));
     });
     [...this.puffs].sort((a, b) => b.order - a.order).forEach((puff, slot) => this.view.write(slot, puff));
     this.view.commit();
