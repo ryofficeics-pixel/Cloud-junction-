@@ -383,7 +383,7 @@ def steam_cab(kind):
     b.tube('iron', [(.55, 8.1, 5.0), (.55, 7.95, 5.0)], .02, 6); b.part('lantern', 'swing', .55, 7.98, 5.0)
     b.bulbs = [(.55, 7.44, 5.0)]
     with b.at(0, 4.2, 6.92, ry=math.pi): b.box('brass', (0, 0, 0), (.98, .5, .03), .01); b.art(12, .94, .46, (0, 0, 1, .5), .0165)
-    b.info['board'] = {'matrix': b.matrix(-1.24, 6.03, ZF + .08), 'width': .86}; b.part('board', None, -1.24, 6.03, ZF + .06, s=.9)
+    b.info['board'] = {'matrix': b.matrix(-1.47, 6.0, ZF + .08), 'width': .672}; b.part('board', None, -1.47, 6.0, ZF + .06, s=.7)
     with b.at(0, 7.72, ZF + .05): b.box('brass', (0, 0, 0), (1.12, .58, .03), .01); b.art(12, 1.08, .54, (0, .5, 1, 1), .0165)
     with b.at(X - .05, 4.3, 5.1, ry=-math.pi / 2):
         b.box('mahogany', (0, 0, .01), (.66, .72, .03), .01); b.art(14, .58, .64, z=.03); b.box('brass', (0, .33, .04), (.16, .06, .03), .008)

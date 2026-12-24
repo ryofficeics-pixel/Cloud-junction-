@@ -49,6 +49,7 @@ function cabMaterial(name, tint, bake, atlas) {
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         vec3 baked = ${bake ? 'texture2D(aoMap, vAoMapUv).rgb' : 'vec3(0.37, 0.26, 0.2)'};
         baked *= baked;
+        ${bake ? '' : 'baked.gb *= 0.12 + 0.75 * pow(clamp(dot(normal, normalize(vViewPosition + vec3(0.0, 0.5, 0.0))), 0.0, 1.0), 2.0);'}
         totalEmissiveRadiance += diffuseColor.rgb * (vec3(1.0, 0.62, 0.28) * baked.g * uLamp + vec3(1.0, 0.33, 0.08) * baked.b * uFire);`)
       .replace('#include <aomap_fragment>', `
         float daylight = baked.r * uDay;
