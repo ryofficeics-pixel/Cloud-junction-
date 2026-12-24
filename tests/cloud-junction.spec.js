@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { driveTrains } from './traffic.js';
 import { findObstructions, findTunnelHoles } from './clearance.js';
 
 async function collectRuntimeErrors(page) {
@@ -160,6 +161,25 @@ test('no scenery stands in the path of the trains and no mountain has a hole abo
   expect(await page.evaluate(() => window.__CJ_DEBUG__.lands.reduce((sum, land) => sum + land.mouths.length, 0))).toBe(10);
   expect(await page.evaluate(findTunnelHoles)).toEqual([]);
   expect(await page.evaluate(findObstructions)).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('trains never touch, however they are driven, and traffic keeps flowing', async ({ page }) => {
+  const errors = await collectRuntimeErrors(page);
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: /board the celestial railway/i })).toBeEnabled({ timeout: 25_000 });
+  await page.evaluate(() => window.__CJ_DEBUG__.renderer.setAnimationLoop(null));
+  const timetable = await page.evaluate(driveTrains, { style: 'auto', minutes: 60, seed: 7 });
+  expect(timetable.crashes).toEqual([]);
+  expect(timetable.closest).toBeGreaterThan(5);
+  expect(timetable.longestWait).toBeLessThan(90);
+  expect(timetable.worstJump).toBeLessThan(1);
+  for (const seed of [11, 99, 2024]) {
+    const reckless = await page.evaluate(driveTrains, { style: 'reckless', minutes: 60, seed });
+    expect(reckless.crashes).toEqual([]);
+    expect(reckless.closest).toBeGreaterThan(5);
+    expect(reckless.worstJump).toBeLessThan(1);
+  }
   expect(errors).toEqual([]);
 });
 

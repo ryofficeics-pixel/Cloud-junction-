@@ -1153,33 +1153,89 @@ function updateTrainVisual(train, delta) {
   });
 }
 
-// Metres past the hub (negative on approach); every line shares this stretch of track.
+// Train protection. Every line shares the main through the hub, so near it trains are compared by their
+// distance past the hub (negative on approach); elsewhere by their distance along the line.
 const SHARED_MAIN = 450;
+const NOSE = 8.8; // engine centre to front buffers
+const TAIL = 7.5; // last carriage centre to rear buffers
+const STANDOFF = 12; // buffers to buffers when queueing
+const MERGE_APPROACH = 560; // where a train starts asking for its turn onto the shared main
+const SAFE_BRAKING = 2.4; // m/s2 that every train can count on, even downhill
+const mergeHolders = new Map(); // direction of travel -> the train whose turn it is
+
 function hubOffset(train) {
   const { length } = routes[train.routeIndex];
   return train.u > 0.5 ? (train.u - 1) * length : train.u * length;
 }
+const trainTail = (train) => train.parts[train.parts.length - 1].offset;
 
-/** Clear track between this locomotive and the tail of the next train, on its line or the shared main. */
-function distanceToTrainAhead(train) {
-  let nearest = Infinity;
-  const { length } = routes[train.routeIndex];
-  const offset = hubOffset(train);
-  trains.forEach((candidate) => {
-    if (candidate === train || candidate.direction !== train.direction) return;
-    let gap = Infinity;
-    if (candidate.routeIndex === train.routeIndex) {
-      gap = (candidate.u - train.u) * train.direction * length;
-      if (gap <= 0) gap += length;
-    } else {
-      const other = hubOffset(candidate);
-      const lead = (other - offset) * train.direction;
-      if (Math.abs(offset) < SHARED_MAIN && Math.abs(other) < SHARED_MAIN && (lead > 0 || (lead === 0 && candidate.index < train.index))) gap = lead;
-    }
-    nearest = Math.min(nearest, gap - candidate.parts[candidate.parts.length - 1].offset);
-  });
-  return nearest;
+/** Metres to the shared main if this train has yet to reach it, else a negative number. */
+const distanceToMerge = (train) => -SHARED_MAIN - hubOffset(train) * train.direction - NOSE;
+
+/** Trains on different lines take turns to join the shared main: one approaches while the others hold clear. */
+function holdsMerge(train) {
+  const holder = mergeHolders.get(train.direction);
+  if (holder === train) return true;
+  const waiting = holder && holder.direction === train.direction && distanceToMerge(holder) > 0 && distanceToMerge(holder) < MERGE_APPROACH && (holder.speed > 0.3 || holder.standing < 3);
+  if (waiting) return false;
+  mergeHolders.set(train.direction, train);
+  return true;
 }
+
+/** Clear metres in front of this train's buffers before anything it must not touch. */
+function clearAhead(train) {
+  const { length } = routes[train.routeIndex];
+  const way = train.direction;
+  const merge = distanceToMerge(train);
+  let clear = merge > 0 && merge < MERGE_APPROACH && !holdsMerge(train) ? merge + STANDOFF : Infinity;
+  trains.forEach((other) => {
+    if (other === train) return;
+    const opposing = other.direction !== way;
+    // The other train's near and far ends, looking along our direction of travel.
+    const [behind, front] = opposing ? [NOSE, trainTail(other) + TAIL] : [trainTail(other) + TAIL, NOSE];
+    let gap = Infinity;
+    if (other.routeIndex === train.routeIndex) {
+      gap = ((other.u - train.u) * way * length) % length;
+      if (gap < -length / 2) gap += length;
+      // Already past us, unless the ends still overlap.
+      if (gap < 0) gap += length;
+      gap -= behind + NOSE;
+      if (gap > length - behind - front - trainTail(train) - TAIL - NOSE) gap = 0;
+    } else {
+      const at = hubOffset(other) * way;
+      const [near, far] = [Math.max(at - behind, -SHARED_MAIN), at + front];
+      const nose = hubOffset(train) * way + NOSE;
+      if (near < SHARED_MAIN && far > -SHARED_MAIN && nose < SHARED_MAIN && nose > -SHARED_MAIN - 1200 && at >= nose - NOSE) gap = near - nose;
+    }
+    // Two trains meeting head on must each be able to stop in half the distance.
+    clear = Math.min(clear, opposing ? gap / 2 : gap);
+  });
+  return clear;
+}
+
+/** Fastest speed from which the train can still stop short of whatever is ahead. */
+function protectedSpeed(train) {
+  return Math.sqrt(2 * SAFE_BRAKING * Math.max(0, clearAhead(train) - STANDOFF));
+}
+
+/** Change ends: the engine runs round to the other end while the carriages stay where they stand. */
+function turnTrain(train) {
+  const { length } = routes[train.routeIndex];
+  const distance = train.u * length - trainTail(train) * train.direction;
+  if (distance < 0) {
+    train.routeIndex = train.previousRouteIndex;
+    train.u = 1 + distance / routes[train.routeIndex].length;
+  } else if (distance > length) {
+    train.previousRouteIndex = train.routeIndex;
+    train.routeIndex = nextRoute(train);
+    train.u = (distance - length) / routes[train.routeIndex].length;
+  } else train.u = distance / length;
+  train.direction *= -1;
+  train.speed = 0;
+  train.atStation = false;
+}
+
+const nextRoute = (train) => (train.index === state.selectedTrain ? state.pendingRoute : train.pendingRouteIndex);
 
 function curveSpeedFactor(train) {
   const route = routes[train.routeIndex];
@@ -1196,57 +1252,74 @@ function arriveAtJunction(train) {
   train.atStation = true;
   train.dwell = train.index === state.selectedTrain ? 3.2 : 2 + random() * 2;
   train.speed = 0;
-  train.u = 1 - 1.5 / routes[train.routeIndex].length;
+  train.u = 1;
   if (train.index !== state.selectedTrain) train.pendingRouteIndex = (train.routeIndex + 1 + (random() > 0.55 ? 1 : 0)) % routes.length;
 }
 
 function departJunction(train) {
   train.previousRouteIndex = train.routeIndex;
-  train.routeIndex = train.index === state.selectedTrain ? state.pendingRoute : train.pendingRouteIndex;
-  train.u = 1.5 / routes[train.routeIndex].length;
-  train.speed = 2.5;
+  train.routeIndex = nextRoute(train);
+  train.u = 0;
+  train.speed = 0.5;
   train.atStation = false;
   train.dwell = 0;
 }
 
 function updateTrainPhysics(train, delta) {
+  const driven = train.index === state.selectedTrain;
+  // A train nobody is driving goes back to working its timetable, forwards.
+  if (!driven) {
+    train.auto = true;
+    if (train.direction < 0 && train.speed === 0) turnTrain(train);
+  }
+  train.standing = train.speed < 0.05 ? (train.standing || 0) + delta : 0;
   if (train.atStation) {
     train.dwell -= delta;
     train.speed = 0;
-    if (train.dwell <= 0 && distanceToTrainAhead(train) > 60) departJunction(train);
+    if (train.dwell <= 0 && clearAhead(train) > 40) departJunction(train);
     updateTrainVisual(train, delta);
     return;
   }
   const route = routes[train.routeIndex];
-  const distanceAhead = distanceToTrainAhead(train);
-  const safetyFactor = clamp((distanceAhead - 34) / 170, 0, 1);
+  const limit = protectedSpeed(train);
   if (train.auto) {
-    let targetSpeed = train.maxSpeed * curveSpeedFactor(train) * safetyFactor;
-    const distanceToJunction = train.direction > 0 ? (1 - train.u) * route.length : train.u * route.length;
-    if (distanceToJunction < 170) targetSpeed = Math.min(targetSpeed, Math.max(0.8, distanceToJunction * 0.09));
+    let targetSpeed = Math.min(train.maxSpeed * curveSpeedFactor(train), limit);
+    if (!driven && train.direction < 0) targetSpeed = 0;
+    if (train.direction > 0) targetSpeed = Math.min(targetSpeed, Math.max(0.8, Math.sqrt(1.7 * (1 - train.u) * route.length)));
     const difference = targetSpeed - train.speed;
     if (difference >= -0.4) {
-      train.throttle = clamp(difference * 0.1 + 0.3, 0, 1);
+      train.throttle = targetSpeed > 0 ? clamp(difference * 0.1 + 0.3, 0, 1) : 0;
       train.brake = 0;
     } else {
       train.throttle = 0;
       train.brake = clamp(-difference * 0.14, 0, 1);
     }
   }
+  // Protection overrules whoever is driving.
+  const tripped = train.speed > limit || limit < 0.5;
+  if (driven && !train.auto && tripped && !train.tripped && train.throttle > 0) showNotice('Line occupied ahead — train protection is braking');
+  train.tripped = tripped;
+  const throttle = tripped ? 0 : train.throttle;
+  const brake = tripped ? 1 : train.brake;
   const rollingResistance = 0.16 + train.speed * 0.007;
   const grade = route.curve.getTangentAt(clamp(train.u, 0, 1)).y * train.direction;
-  const acceleration = train.throttle * 1.65 - train.brake * 3.7 - rollingResistance - grade * 2.6;
+  const acceleration = throttle * 1.65 - brake * 3.7 - rollingResistance - grade * 2.6;
   train.speed = clamp(train.speed + acceleration * delta, 0, train.maxSpeed * 1.06);
   const distanceDelta = train.speed * delta * train.direction;
   train.distanceTravelled += Math.abs(distanceDelta);
   train.u += distanceDelta / route.length;
-  if (train.direction > 0 && train.u >= 1 - 16 / route.length) {
-    if (train.auto) arriveAtJunction(train); else { train.previousRouteIndex = train.routeIndex; train.routeIndex = state.pendingRoute; train.u = 2 / routes[train.routeIndex].length; }
-  } else if (train.direction < 0 && train.u <= 1.2 / route.length) {
+  if (train.direction > 0 && train.auto && train.u >= 1 - 0.5 / route.length) arriveAtJunction(train);
+  else if (train.u > 1) {
+    const past = (train.u - 1) * route.length;
+    train.previousRouteIndex = train.routeIndex;
+    train.routeIndex = nextRoute(train);
+    train.u = past / routes[train.routeIndex].length;
+  } else if (train.u < 0) {
+    const past = -train.u * route.length;
     const arrivedFrom = train.previousRouteIndex;
     train.previousRouteIndex = train.routeIndex;
     train.routeIndex = arrivedFrom;
-    train.u = 1 - 18 / routes[train.routeIndex].length;
+    train.u = 1 - past / routes[train.routeIndex].length;
   }
   updateTrainVisual(train, delta);
 }
@@ -2208,7 +2281,7 @@ function bindInterface() {
   dom.reverseButton.addEventListener('click', () => {
     const train = selectedTrain();
     if (train.speed > 1.2) { showNotice('Stop the train before reversing'); return; }
-    train.direction *= -1;
+    turnTrain(train);
     dom.reverseButton.querySelector('small').textContent = train.direction > 0 ? 'FORWARD' : 'REVERSE';
   });
   dom.switchButton.addEventListener('click', () => {
@@ -2386,7 +2459,7 @@ async function initialize() {
   if (import.meta.env.DEV) {
     const problems = auditRailwayClearance();
     window.__CJ_RAIL_AUDIT__ = problems;
-    window.__CJ_DEBUG__ = { updateTrainPhysics, animate, scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, setCameraMode, getCab: () => shownCab, THREE, platforms: platformRecords };
+    window.__CJ_DEBUG__ = { updateTrainPhysics, turnTrain, animate, scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, setCameraMode, getCab: () => shownCab, THREE, platforms: platformRecords };
     window.__CJ_LIFE__ = skyLife.counts;
     if (problems.length) console.warn(`Railway clearance: ${problems.length} problems`, problems.slice(0, 20));
   }
