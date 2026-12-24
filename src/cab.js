@@ -153,7 +153,7 @@ export class Cab {
     texture.needsUpdate = true;
   }
 
-  lookAhead() { this.yaw = this.targetYaw = this.info.yaw; this.pitch = this.targetPitch = this.info.pitch; }
+  lookAhead({ yaw, pitch } = this.info) { this.yaw = this.targetYaw = yaw; this.pitch = this.targetPitch = pitch; }
 
   turn(yaw, pitch) {
     this.targetYaw += yaw;
@@ -225,13 +225,13 @@ export class Cab {
   }
 
   /** Place the camera at the driver's eye, turned by however far the player has looked round. */
-  aim(camera, delta, elapsed, still) {
+  aim(camera, delta, elapsed, still, pose = this.info) {
     const engine = this.train.parts[0].root;
     const ease = 1 - Math.exp(-delta * 16);
     this.yaw += (this.targetYaw - this.yaw) * ease;
     this.pitch += (this.targetPitch - this.pitch) * ease;
     const sway = still ? 0 : (this.train.speed / this.train.maxSpeed) * 0.012;
-    const eye = new THREE.Vector3().fromArray(this.info.eye);
+    const eye = new THREE.Vector3().fromArray(pose.eye);
     eye.x += Math.sin(elapsed * 1.7) * sway;
     eye.y += (Math.sin(elapsed * 7.3) * 0.5 + Math.sin(elapsed * 11.9) * 0.3) * sway;
     engine.updateMatrixWorld();

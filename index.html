@@ -54,6 +54,7 @@
         <span><small>TRAIN</small><b id="trainCounter">1 / 6</b></span>
         <button id="nextTrain" type="button" aria-label="Next train">›</button>
       </div>
+      <button id="leanButton" class="lean-button glass" type="button" aria-pressed="false">LEAN OUT</button>
 
       <section class="drive-console glass">
         <div class="speed-cluster">
@@ -64,8 +65,8 @@
           <div class="distance-row"><span id="stationDistance">— km</span><i><b id="routeProgress"></b></i><span id="stationEta">— min</span></div>
         </div>
         <div class="levers">
-          <label class="lever-control"><span><b>POWER</b><em id="powerValue">65%</em></span><input id="powerControl" type="range" min="0" max="100" value="65" aria-label="Power" /></label>
-          <label class="lever-control brake-control"><span><b>BRAKE</b><em id="brakeValue">0%</em></span><input id="brakeControl" type="range" min="0" max="100" value="0" aria-label="Brake" /></label>
+          <label class="lever-control"><span><b>POWER</b><em id="powerValue">65%</em></span><input id="powerControl" type="range" min="0" max="100" step="any" value="65" aria-label="Power" /></label>
+          <label class="lever-control brake-control"><span><b>BRAKE</b><em id="brakeValue">0%</em></span><input id="brakeControl" type="range" min="0" max="100" step="any" value="0" aria-label="Brake" /></label>
         </div>
         <div class="drive-buttons">
           <button id="reverseButton" class="console-button" type="button"><span>↕</span><small>FORWARD</small></button>

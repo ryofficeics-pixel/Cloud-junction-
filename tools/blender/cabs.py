@@ -206,7 +206,8 @@ def moving():
 # --- steam ---------------------------------------------------------------------------------------
 def steam_cab(kind):
     b = Cab(kind); F, X, ZF = 2.92, 2.48, 3.42  # floor height, half width, front wall
-    b.info.update(eye=[-1.72, 6.42, 5.12], yaw=-.12, pitch=-.17, style='steam')
+    b.info.update(eye=[-1.72, 6.42, 5.12], yaw=-.12, pitch=-.17, style='steam',
+        tall=dict(eye=[-1.5, 6.5, 6.55], yaw=-.04, pitch=-.2), lean=dict(eye=[-3.3, 6.75, 4.6], yaw=-.05, pitch=-.1))
     b.planks('wood', -X, X, ZF, 7.0, F, 13)
     b.box('chequer', (0, F + .012, 4.45), (2.1, .024, 1.3), .008)
     for i in range(13):
@@ -247,8 +248,12 @@ def steam_cab(kind):
     # the boiler passes through the plate, so its curve trims the inner corner of each window
     c = 2.17 if kind == 'steam' else 2.33
     with b.at(0, 5.0, ZF - .012):
-        n = 48; b.face('cabpaint', [(c * math.cos(TAU * k / n), c * math.sin(TAU * k / n), 0) for k in range(n)])
+        n = 48; b.face('enamel', [(c * math.cos(TAU * k / n), c * math.sin(TAU * k / n), 0) for k in range(n)])
     b.ring('brass', c, .03, (0, 5.0, ZF - .005), 64, 8, 'z')
+    # lagging plate: a riveted angle ring, a polished band and radial seams
+    b.ring('iron', c - .13, .035, (0, 5.0, ZF - .004), 64, 6, 'z'); b.ring('brass', c - .3, .014, (0, 5.0, ZF), 64, 6, 'z')
+    b.bolts([((c - .13) * math.cos(a), 5.0 + (c - .13) * math.sin(a), ZF + .03) for a in (math.pi * (k + .5) / 40 for k in range(40))], .02, 'brass')
+    for k in range(1, 8): a = math.pi * k / 8; b.beam('iron', (1.3 * math.cos(a), 5.0 + 1.3 * math.sin(a), ZF), ((c - .32) * math.cos(a), 5.0 + (c - .32) * math.sin(a), ZF), .03)
     # backhead: riveted steel, domed top
     def outline(k): return [(k * 1.62, F), (k * 1.7, 3.6), (k * 1.78, 4.4), (k * 1.8, 5.0)] + [(k * 1.8 * math.cos(math.pi * i / 20), 5.0 + k * 1.8 * math.sin(math.pi * i / 20)) for i in range(1, 20)] + [(-k * 1.8, 5.0), (-k * 1.78, 4.4), (-k * 1.7, 3.6), (-k * 1.62, F)]
     Z = 3.9

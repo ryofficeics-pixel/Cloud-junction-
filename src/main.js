@@ -23,7 +23,7 @@ const dom = {
   powerValue: $('powerValue'), brakeValue: $('brakeValue'), cameraButton: $('cameraButton'), cameraLabel: $('cameraLabel'),
   mapButton: $('mapButton'), settingsButton: $('settingsButton'), previousTrain: $('previousTrain'), nextTrain: $('nextTrain'),
   reverseButton: $('reverseButton'), autoButton: $('autoButton'), switchButton: $('switchButton'), switchLabel: $('switchLabel'),
-  hornButton: $('hornButton'), mapPanel: $('mapPanel'), settingsPanel: $('settingsPanel'), routeMap: $('routeMap'),
+  hornButton: $('hornButton'), leanButton: $('leanButton'), mapPanel: $('mapPanel'), settingsPanel: $('settingsPanel'), routeMap: $('routeMap'),
   destinationList: $('destinationList'), quality: $('qualitySelect'), weather: $('weatherSelect'), time: $('timeSelect'),
   cinematic: $('cinematicToggle'), audio: $('audioToggle'), eventBanner: $('eventBanner'), eventTitle: $('eventTitle'), eventLabel: $('eventLabel'),
 };
@@ -43,7 +43,7 @@ const routeNames = world.routes.map((route) => route.name);
 
 const CAB_FOV = 66;
 const state = {
-  cabZoom: CAB_FOV, grip: null,
+  cabZoom: CAB_FOV, grip: null, sliding: null, leaning: false,
   quality: initialQuality, started: false, paused: false, selectedTrain: 0, cameraMode: 0, orbitYaw: Math.PI, orbitPitch: 0.26,
   orbitDistance: 56, dragging: false, pointerX: 0, pointerY: 0, weather: 'auto', timeMode: 'cycle', timeOfDay: 0.66,
   cinematics: true, audioEnabled: true, pendingRoute: 0, lastFrame: performance.now(), elapsed: 0, frames: 0, fpsFrames: 0, fpsTime: 0,
@@ -1213,9 +1213,21 @@ function clearAhead(train) {
   return clear;
 }
 
-/** Fastest speed from which the train can still stop short of whatever is ahead. */
-function protectedSpeed(train) {
-  return Math.sqrt(2 * SAFE_BRAKING * Math.max(0, clearAhead(train) - STANDOFF));
+/** Fastest speed from which the train can stop in the given distance at the given rate. */
+const stoppingSpeed = (distance, rate) => Math.sqrt(2 * rate * Math.max(0, distance));
+
+/**
+ * Autopilot: work out the force that reaches the target speed on this grade, then move one control
+ * towards it at a driver's pace. The other is always released first, so the two never fight.
+ */
+function drive(train, targetSpeed, resistance, delta) {
+  const wanted = targetSpeed <= 0.05 ? -1.2 : clamp((targetSpeed - train.speed) * 0.7, -2.2, 1);
+  const effort = wanted + resistance;
+  const throttle = targetSpeed <= 0.05 ? 0 : clamp(effort / 1.65, 0, 1);
+  const brake = clamp(-effort / 3.7 - 0.02, 0, 1);
+  const ease = (value, goal, rate) => value + clamp(goal - value, -rate * delta, rate * delta);
+  train.throttle = ease(train.throttle, train.brake > 0.01 ? 0 : throttle, throttle < train.throttle ? 0.9 : 0.35);
+  train.brake = ease(train.brake, train.throttle > 0.01 ? 0 : brake, 0.9);
 }
 
 /** Change ends: the engine runs round to the other end while the carriages stay where they stand. */
@@ -1281,19 +1293,15 @@ function updateTrainPhysics(train, delta) {
     return;
   }
   const route = routes[train.routeIndex];
-  const limit = protectedSpeed(train);
+  const clear = clearAhead(train);
+  const limit = stoppingSpeed(clear - STANDOFF, SAFE_BRAKING);
+  const rollingResistance = 0.16 + train.speed * 0.007;
+  const grade = route.curve.getTangentAt(clamp(train.u, 0, 1)).y * train.direction;
   if (train.auto) {
-    let targetSpeed = Math.min(train.maxSpeed * curveSpeedFactor(train), limit);
+    let targetSpeed = Math.min(train.maxSpeed * curveSpeedFactor(train), stoppingSpeed(clear - STANDOFF - 5, 1.3));
     if (!driven && train.direction < 0) targetSpeed = 0;
-    if (train.direction > 0) targetSpeed = Math.min(targetSpeed, Math.max(0.8, Math.sqrt(1.7 * (1 - train.u) * route.length)));
-    const difference = targetSpeed - train.speed;
-    if (difference >= -0.4) {
-      train.throttle = targetSpeed > 0 ? clamp(difference * 0.1 + 0.3, 0, 1) : 0;
-      train.brake = 0;
-    } else {
-      train.throttle = 0;
-      train.brake = clamp(-difference * 0.14, 0, 1);
-    }
+    if (train.direction > 0) targetSpeed = Math.min(targetSpeed, Math.max(0.9, stoppingSpeed((1 - train.u) * route.length - 3, 0.8)));
+    drive(train, targetSpeed, rollingResistance + grade * 2.6, delta);
   }
   // Protection overrules whoever is driving.
   const tripped = train.speed > limit || limit < 0.5;
@@ -1301,14 +1309,13 @@ function updateTrainPhysics(train, delta) {
   train.tripped = tripped;
   const throttle = tripped ? 0 : train.throttle;
   const brake = tripped ? 1 : train.brake;
-  const rollingResistance = 0.16 + train.speed * 0.007;
-  const grade = route.curve.getTangentAt(clamp(train.u, 0, 1)).y * train.direction;
   const acceleration = throttle * 1.65 - brake * 3.7 - rollingResistance - grade * 2.6;
   train.speed = clamp(train.speed + acceleration * delta, 0, train.maxSpeed * 1.06);
   const distanceDelta = train.speed * delta * train.direction;
   train.distanceTravelled += Math.abs(distanceDelta);
   train.u += distanceDelta / route.length;
-  if (train.direction > 0 && train.auto && train.u >= 1 - 0.5 / route.length) arriveAtJunction(train);
+  // Too fast to stop, as when the autopilot takes over at the last moment: run through instead.
+  if (train.direction > 0 && train.auto && train.speed < 2 && train.u >= 1 - 0.1 / route.length && train.u <= 1 + 0.1 / route.length) arriveAtJunction(train);
   else if (train.u > 1) {
     const past = (train.u - 1) * route.length;
     train.previousRouteIndex = train.routeIndex;
@@ -1665,17 +1672,30 @@ function cabView(train) {
   const cab = wanted ? train.cab || null : null;
   if (shownCab !== cab) {
     shownCab?.show(false);
-    cab?.lookAhead();
+    if (state.leaning) toggleLean();
+    cab?.lookAhead(pose(cab));
+    document.body.classList.toggle('can-lean', Boolean(cab?.info.lean));
     if (cab && !state.cabHinted) { state.cabHinted = true; showNotice('Drag to look around · drag the levers to drive', 'IN THE CAB'); }
     if (state.grip) releaseGrip();
     shownCab = cab;
   }
-  const fov = cab ? state.cabZoom * (camera.aspect < 0.8 ? 1.25 : 1) : VIEW_FOV;
+  const fov = cab ? state.cabZoom * (camera.aspect < 0.8 ? 1.27 : 1) : VIEW_FOV;
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
   if (!cab) return null;
-  cab.show(true, renderer.shadowMap.enabled && sun.castShadow);
+  // From outside, the engine's own bodywork is the thing to see.
+  cab.show(!(state.leaning && cab.info.lean), renderer.shadowMap.enabled && sun.castShadow);
   return cab;
 }
+
+/** Steam crews see little past the boiler from inside, so let the driver put their head out of the side window. */
+function toggleLean() {
+  state.leaning = !state.leaning;
+  shownCab?.lookAhead(pose(shownCab));
+  dom.leanButton.textContent = state.leaning ? 'BACK INSIDE' : 'LEAN OUT';
+  dom.leanButton.setAttribute('aria-pressed', state.leaning);
+}
+
+const pose = (cab) => (state.leaning && cab.info.lean) || (camera.aspect < 0.8 && cab.info.tall) || cab.info;
 
 function updateCab(train, cab, delta) {
   const next = getNextStation(train);
@@ -1691,6 +1711,7 @@ function updateCab(train, cab, delta) {
 }
 
 function pickControl(event) {
+  if (state.leaning) return null;
   const rect = renderer.domElement.getBoundingClientRect();
   const ray = new THREE.Raycaster();
   ray.setFromCamera(new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, 1 - ((event.clientY - rect.top) / rect.height) * 2), camera);
@@ -1726,6 +1747,7 @@ function cameraCompositionForMode(train) {
   const side = routePose.right.clone().multiplyScalar(train.direction).normalize();
   const speedFactor = train.speed / train.maxSpeed;
   const mode = state.cameraMode;
+  const tall = smoothstep(1, 0.6, camera.aspect); // 1 on an upright phone
 
   if (mode === 0) {
     const rearPart = train.parts[train.parts.length - 1];
@@ -1742,18 +1764,19 @@ function cameraCompositionForMode(train) {
     // Passenger leaning out of a window: outside the car body, looking forward along the train and out over the clouds.
     const passengerCar = train.parts[Math.min(1, train.parts.length - 1)].root;
     desiredCameraPosition.copy(localPointToWorld(passengerCar, -3.9, 5.6, 2.5));
-    desiredCameraLookAt.copy(desiredCameraPosition).addScaledVector(forward, 60).addScaledVector(side, 20).add(new THREE.Vector3(0, -5, 0));
+    desiredCameraLookAt.copy(desiredCameraPosition).addScaledVector(forward, 60).addScaledVector(side, lerp(20, -5, tall)).add(new THREE.Vector3(0, -5, 0));
   } else if (mode === 3) {
     const wave = Math.sin(state.elapsed * 0.16);
-    desiredCameraPosition.copy(position).addScaledVector(side, 42 + wave * 16).addScaledVector(forward, wave * 22).add(new THREE.Vector3(0, 13, 0));
+    desiredCameraPosition.copy(position).addScaledVector(side, (42 + wave * 16) * lerp(1, 1.5, tall)).addScaledVector(forward, wave * 22).add(new THREE.Vector3(0, 13, 0));
     desiredCameraLookAt.copy(position).addScaledVector(forward, 4).add(new THREE.Vector3(0, 4, 0));
   } else if (mode === 4) {
     const horizontal = Math.cos(state.orbitPitch) * state.orbitDistance;
     desiredCameraPosition.set(position.x + Math.sin(state.orbitYaw) * horizontal, position.y + 10 + Math.sin(state.orbitPitch) * state.orbitDistance, position.z + Math.cos(state.orbitYaw) * horizontal);
     desiredCameraLookAt.copy(position).add(new THREE.Vector3(0, 4, 0));
   } else if (mode === 5) {
-    desiredCameraPosition.copy(position).add(new THREE.Vector3(0, 250, 120));
-    desiredCameraLookAt.copy(position);
+    // Low enough to stay under the cloud deck, looking ahead along the line.
+    desiredCameraPosition.copy(position).addScaledVector(forward, -88).addScaledVector(side, 30).add(new THREE.Vector3(0, 118, 0));
+    desiredCameraLookAt.copy(position).addScaledVector(forward, 14);
   } else if (mode === 6) {
     const tangent = Math.tan((camera.fov * Math.PI) / 360);
     const height = Math.max(6000 / tangent, 4100 / (tangent * camera.aspect));
@@ -1867,7 +1890,7 @@ function updateCamera(delta) {
   if (cab) {
     followThroughTunnel(train);
     updateCab(train, cab, delta);
-    cab.aim(camera, delta, state.elapsed, stillness.matches);
+    cab.aim(camera, delta, state.elapsed, stillness.matches, pose(cab));
     currentCameraLookAt.set(0, 0, -60).applyQuaternion(camera.quaternion).add(camera.position);
     // Tunnel lamps shine on the lining ahead, not into the cab.
     if (boreLight) { boreLight.intensity = shelter * 150; boreLight.position.copy(localPointToWorld(train.parts[0].root, 0, 8, -24)); }
@@ -1905,6 +1928,7 @@ function updateCamera(delta) {
 
 const ORBIT_HINT = document.querySelector('.desktop-hint').textContent;
 function setCameraMode(mode) {
+  cameraVariant.index = 0;
   state.cameraMode = mode;
   document.body.classList.toggle('cab-view', mode === CAB_MODE);
   dom.hint.textContent = mode === CAB_MODE ? 'Drag to look around · drag the levers to drive · wheel to zoom · double-click to face forward · C camera · H horn' : ORBIT_HINT;
@@ -2228,8 +2252,11 @@ function updateHUD() {
   dom.routeProgress.style.width = `${clamp(train.u * 100, 0, 100)}%`;
   dom.powerValue.textContent = `${Math.round(train.throttle * 100)}%`;
   dom.brakeValue.textContent = `${Math.round(train.brake * 100)}%`;
-  if (document.activeElement !== dom.power) dom.power.value = Math.round(train.throttle * 100);
-  if (document.activeElement !== dom.brake) dom.brake.value = Math.round(train.brake * 100);
+  // Follow the train, but never pull a slider out from under a finger.
+  [[dom.power, train.throttle], [dom.brake, train.brake]].forEach(([slider, value]) => {
+    if (state.sliding !== slider) slider.value = value * 100;
+    slider.style.setProperty('--level', `${slider.value}%`);
+  });
   dom.autoButton.classList.toggle('active', train.auto);
 }
 
@@ -2277,6 +2304,11 @@ function bindInterface() {
   };
   dom.power.addEventListener('input', setManual);
   dom.brake.addEventListener('input', setManual);
+  [dom.power, dom.brake].forEach((slider) => {
+    slider.addEventListener('pointerdown', () => { state.sliding = slider; });
+    ['pointerup', 'pointercancel', 'lostpointercapture', 'blur'].forEach((name) => slider.addEventListener(name, () => { if (state.sliding === slider) state.sliding = null; }));
+  });
+  dom.leanButton.addEventListener('click', toggleLean);
   dom.autoButton.addEventListener('click', () => { const train = selectedTrain(); train.auto = !train.auto; dom.autoButton.classList.toggle('active', train.auto); });
   dom.reverseButton.addEventListener('click', () => {
     const train = selectedTrain();
@@ -2343,13 +2375,14 @@ function bindInterface() {
     if (shownCab) state.cabZoom = clamp(state.cabZoom + event.deltaY * 0.03, 24, 82);
     else state.orbitDistance = clamp(state.orbitDistance + event.deltaY * 0.035, 20, 160);
   }, { passive: true });
-  renderer.domElement.addEventListener('dblclick', () => { shownCab?.lookAhead(); state.cabZoom = CAB_FOV; });
+  renderer.domElement.addEventListener('dblclick', () => { if (shownCab) shownCab.lookAhead(pose(shownCab)); state.cabZoom = CAB_FOV; });
 
   window.addEventListener('keydown', (event) => {
     const train = selectedTrain();
     if (event.code === 'Escape') { closePanel(dom.mapPanel); closePanel(dom.settingsPanel); return; }
     if (event.target instanceof HTMLSelectElement || state.mapOpen || state.settingsOpen) return;
     if (event.code === 'KeyC') cycleCamera();
+    else if (event.code === 'KeyL' && shownCab?.info.lean) toggleLean();
     else if (event.code === 'KeyH' && !event.repeat) startHorn();
     else if (event.code === 'KeyW' || event.code === 'ArrowUp') { train.auto = false; train.throttle = clamp(train.throttle + 0.08, 0, 1); }
     else if (event.code === 'KeyS' || event.code === 'ArrowDown') { train.auto = false; train.throttle = clamp(train.throttle - 0.08, 0, 1); }

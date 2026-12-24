@@ -173,14 +173,81 @@ test('trains never touch, however they are driven, and traffic keeps flowing', a
   expect(timetable.crashes).toEqual([]);
   expect(timetable.closest).toBeGreaterThan(5);
   expect(timetable.longestWait).toBeLessThan(90);
-  expect(timetable.worstJump).toBeLessThan(1);
+  expect(timetable.worstJump).toBeLessThan(0.5);
   for (const seed of [11, 99, 2024]) {
     const reckless = await page.evaluate(driveTrains, { style: 'reckless', minutes: 60, seed });
     expect(reckless.crashes).toEqual([]);
     expect(reckless.closest).toBeGreaterThan(5);
-    expect(reckless.worstJump).toBeLessThan(1);
+    expect(reckless.worstJump).toBeLessThan(0.5);
   }
   expect(errors).toEqual([]);
+});
+
+test('the autopilot works its controls smoothly and never fights a hand on them', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 412, height: 839 }, isMobile: true, hasTouch: true });
+  const page = await context.newPage();
+  const errors = await collectRuntimeErrors(page);
+  await page.goto('/');
+  const start = page.getByRole('button', { name: /board the celestial railway/i });
+  await expect(start).toBeEnabled({ timeout: 25_000 });
+  await page.evaluate(() => window.__CJ_DEBUG__.renderer.setAnimationLoop(null));
+  const rides = await page.evaluate(() => {
+    const { trains, updateTrainPhysics } = window.__CJ_DEBUG__;
+    const rides = trains.map((train) => ({ name: train.name, reversals: 0, biggest: 0, both: 0, last: train.throttle - train.brake, peak: train.throttle - train.brake, heading: 0 }));
+    for (let step = 0; step < 60 * 60 * 5; step += 1) {
+      trains.forEach((train, index) => {
+        updateTrainPhysics(train, 1 / 60);
+        const ride = rides[index];
+        const now = train.throttle - train.brake;
+        // A reversal is any swing back of 1%, the least the console can show, however slowly it comes.
+        if ((now - ride.peak) * ride.heading >= 0) { ride.heading ||= Math.sign(now - ride.peak); ride.peak = now; }
+        else if (Math.abs(now - ride.peak) >= 0.01) { ride.reversals += 1; ride.heading *= -1; ride.peak = now; }
+        ride.biggest = Math.max(ride.biggest, Math.abs(now - ride.last));
+        if (train.throttle > 0.02 && train.brake > 0.02) ride.both += 1;
+        ride.last = now;
+      });
+    }
+    return rides;
+  });
+  rides.forEach((ride) => {
+    expect(ride.reversals / 5, `${ride.name} changes its mind`).toBeLessThan(12);
+    expect(ride.biggest, `${ride.name} jumps`).toBeLessThan(0.05);
+    expect(ride.both, `${ride.name} drives against its brake`).toBe(0);
+  });
+
+  await start.evaluate((button) => button.click());
+  const held = await page.evaluate(() => {
+    const { animate, trains, state } = window.__CJ_DEBUG__;
+    const slider = document.getElementById('powerControl');
+    const train = trains[state.selectedTrain];
+    train.auto = true;
+    slider.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    slider.value = 33;
+    animate();
+    const during = Number(slider.value);
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    slider.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    animate();
+    return { during, after: Number(slider.value), throttle: train.throttle, auto: train.auto };
+  });
+  expect(held).toEqual({ during: 33, after: 33, throttle: 0.33, auto: false });
+
+  const lean = await page.evaluate(async () => {
+    const { animate, setCameraMode, getCab, camera } = window.__CJ_DEBUG__;
+    setCameraMode(1);
+    for (let wait = 0; wait < 100 && !getCab(); wait += 1) { await new Promise((resolve) => { setTimeout(resolve, 150); }); animate(); }
+    const across = () => { animate(); return getCab().train.parts[0].root.worldToLocal(camera.position.clone()).x; };
+    const button = document.getElementById('leanButton');
+    const result = [across()];
+    button.click(); result.push(across());
+    button.click(); result.push(across());
+    return result;
+  });
+  expect(lean[0]).toBeGreaterThan(-2.4);
+  expect(lean[1]).toBeLessThan(-3);
+  expect(lean[2]).toBeGreaterThan(-2.4);
+  expect(errors).toEqual([]);
+  await context.close();
 });
 
 test('people and animals live and move on every landmass', async ({ page }) => {
