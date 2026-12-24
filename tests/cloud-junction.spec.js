@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { findObstructions, findTunnelHoles } from './clearance.js';
 
 async function collectRuntimeErrors(page) {
   const errors = [];
@@ -148,6 +149,17 @@ test('the lines reach every climate, with clear track and tunnels through the mo
   expect(world.tunnels).toBeGreaterThanOrEqual(4);
   expect(world.served).toBeTruthy();
   await expect(page.locator('#weatherSelect')).toHaveValue('auto');
+  expect(errors).toEqual([]);
+});
+
+test('no scenery stands in the path of the trains and no mountain has a hole above its tunnel', async ({ page }) => {
+  const errors = await collectRuntimeErrors(page);
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: /board the celestial railway/i })).toBeEnabled({ timeout: 25_000 });
+  await page.evaluate(() => window.__CJ_DEBUG__.renderer.setAnimationLoop(null));
+  expect(await page.evaluate(() => window.__CJ_DEBUG__.lands.reduce((sum, land) => sum + land.mouths.length, 0))).toBe(10);
+  expect(await page.evaluate(findTunnelHoles)).toEqual([]);
+  expect(await page.evaluate(findObstructions)).toEqual([]);
   expect(errors).toEqual([]);
 });
 

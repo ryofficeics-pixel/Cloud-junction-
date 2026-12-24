@@ -514,11 +514,11 @@ def viaduct():
     return b
 
 
-def trestle():
-    """Steel viaduct bent, 42 m bay, deck underside at y=0."""
-    b = B('steel_bay', 82)
+def trestle(legs=True):
+    """Steel viaduct bent, 42 m bay, deck underside at y=0. Without legs it is the span that crosses another line."""
+    b = B('steel_bay' if legs else 'steel_span', 82)
     L, D = 42, 64
-    for z in (-3, 3):
+    for z in (-3, 3) if legs else ():
         for s in (-1, 1):
             b.beam('ironwork', (s * 3.4, 0, z), (s * 8.4, -D, z * 1.5), .7)
         for k in range(1, 7):
@@ -526,7 +526,7 @@ def trestle():
             b.beam('ironwork', (-w1, y1, z * (1 + k / 12)), (w1, y1, z * (1 + k / 12)), .4)
             b.beam('ironwork', (-w0, y0, z), (w1, y1, z * (1 + k / 12)), .26); b.beam('ironwork', (w0, y0, z), (-w1, y1, z * (1 + k / 12)), .26)
     for s in (-1, 1):
-        for k in range(1, 7):
+        for k in range(1, 7) if legs else ():
             w = 3.4 + 5 * k / 6; y = -D * k / 6; q = 3 * (1 + k / 12); b.beam('ironwork', (s * w, y, -q), (s * w, y, q), .36)
         x = s * 3.3  # deck truss
         b.beam('ironwork', (x, -.2, -L / 2), (x, -.2, L / 2), .5); b.beam('ironwork', (x, -4.4, -L / 2), (x, -4.4, L / 2), .42)
@@ -536,6 +536,7 @@ def trestle():
         b.tube('ironwork', [(s * 4.6, 1.6, -L / 2), (s * 4.6, 1.6, L / 2)], .07, 5)
         for k in range(11): b.beam('ironwork', (s * 4.6, -.4, -L / 2 + 2 + k * 3.8), (s * 4.6, 1.6, -L / 2 + 2 + k * 3.8), .1)
     for k in range(7): b.beam('ironwork', (-3.3, -4.4, -L / 2 + 3.5 + k * 5.8), (3.3, -4.4, -L / 2 + 3.5 + k * 5.8), .26)
+    if not legs: return b
     b.box('stone', (0, -D - 2, 0), (22, 4.4, 15), .4)
     loops = []
     for i, (r, y) in enumerate([(0.3, -D - 46), (3, -D - 36), (7, -D - 22), (11, -D - 10), (14, -D - 4), (12.6, -D - 1.5)]): loops.append([(r * math.cos(-TAU * k / 14) * (1 + .16 * math.sin(k * 2.3 + i)), y, r * math.sin(-TAU * k / 14) * (1 + .16 * math.sin(k * 1.9 + i * 2))) for k in range(14)])
@@ -557,8 +558,8 @@ def suspension():
             for k in range(1, 14): z = e * L / 2 * k / 14; b.beam('steel', (x * (.82 + .1 * k / 14), cab(z), z), (x * .92, -.6, z), .09)
         b.beam('ironwork', (x * .92, -.7, -L / 2), (x * .92, -.7, L / 2), .5, .8)
         b.tube('ironwork', [(x * .92, 1.5, -L / 2), (x * .92, 1.5, L / 2)], .07, 5)
-    for y in (12, 21, 28): w = 6 * (1 - .18 * y / 30); b.beam('ironwork', (-w, y, 0), (w, y, 0), .8, 1.1)
-    for y0, y1 in ((12, 21), (21, 28)):
+    for y in (13.2, 21, 28): w = 6 * (1 - .18 * y / 30); b.beam('ironwork', (-w, y, 0), (w, y, 0), .8, 1.1)
+    for y0, y1 in ((13.2, 21), (21, 28)):
         w0, w1 = 6 * (1 - .18 * y0 / 30), 6 * (1 - .18 * y1 / 30); b.beam('ironwork', (-w0, y0, 0), (w1, y1, 0), .4); b.beam('ironwork', (w0, y0, 0), (-w1, y1, 0), .4)
     for y in (-8, -18): b.beam('ironwork', (-6 * (1 - y / 120), y, 0), (6 * (1 - y / 120), y, 0), .8, 1)
     for k in range(22): b.beam('ironwork', (-5.6, -.9, -L / 2 + 3 + k * 5.8), (5.6, -.9, -L / 2 + 3 + k * 5.8), .4)

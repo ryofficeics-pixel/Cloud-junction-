@@ -414,14 +414,27 @@ function createBridges(route) {
     if (land && terrainHeight(point.x, point.z) !== -Infinity) return inRange(land.spanRanges, distance) ? (land.biome === 'desert' ? 'steel_bay' : 'viaduct_bay') : null;
     return ['viaduct_bay', 'steel_bay', 'suspension_bay'][route.index];
   };
+  const at = (distance) => route.curve.getPointAt(clamp(distance / route.length, 0, 1));
+  // How far the curving track strays from a straight bay; headroom is tighter than width, so height counts double.
+  const stray = (from, bay) => {
+    const start = at(from);
+    const end = at(from + bay);
+    const length = Math.hypot(end.x - start.x, end.z - start.z);
+    let most = 0;
+    for (let step = 1; step < 12; step += 1) { const point = at(from + (bay * step) / 12); most = Math.max(most, Math.abs((point.x - start.x) * (end.z - start.z) - (point.z - start.z) * (end.x - start.x)) / length, 2 * (point.y - lerp(start.y, end.y, step / 12))); }
+    return most;
+  };
+  // Is another line underneath, where a pier would stand on it?
+  const crosses = (distance) => { const point = at(distance); return horizontalTrackDistance(point.x, point.y - 47, point.z, 40, 40) < 20; };
   let run = new THREE.Group();
   let count = 0;
   for (let distance = 0; distance < route.length - 42;) {
     let asset = support(distance + 21);
     let bay = 42;
     if (asset === 'suspension_bay') {
-      if (support(distance + 63) === asset && support(distance + 105) === asset) bay = 126; else asset = 'steel_bay';
+      if (support(distance + 63) === asset && support(distance + 105) === asset && stray(distance, 126) < 1.2 && !crosses(distance + 63)) bay = 126; else asset = 'steel_bay';
     }
+    if (asset && bay === 42 && crosses(distance + 21)) asset = 'steel_span';
     if (asset) {
       if (count % 12 === 0) { run = new THREE.Group(); worldGroups.details.add(run); }
       count += 1;
@@ -618,7 +631,7 @@ function createFloatingIsland(options) {
     registerOccluder(position.x + local.x, position.z + local.z, (radius > 120 ? 13 : 9), position.y, position.y + 24);
   }
   for (let index = 0; index < trees; index += 1) {
-    const local = islandPlacement(position, radius, 0.06, 0.86, 9);
+    const local = islandPlacement(position, radius, 0.06, 0.86, 12);
     if (!local) continue;
     const treeType = biome === 'frost' || biome === 'pine' ? 'pine' : biome === 'mango' ? 'gold' : biome === 'garden' && index % 4 === 0 ? 'blossom' : 'leaf';
     addTreePlacement(group, local.setY(TURF), range(0.62, 1.15) * (radius > 120 ? 1.15 : 1), treeType);
@@ -709,7 +722,10 @@ function createStation(routeIndex, u, name, size = 'small', biome = 'meadow') {
   const platformLength = size === 'grand' ? 150 : 52;
   const platformWidth = size === 'grand' ? 30 : 14;
   const platform = spawn(size === 'grand' ? 'platform_grand' : 'platform_small');
-  const platformOffset = size === 'grand' ? -18.4 : -10.2;
+  // On a curve the straight platform backs off until its ends clear the track.
+  let bow = 0;
+  if (size !== 'grand') for (let along = -platformLength / 2 - 4; along <= platformLength / 2 + 4; along += 2) bow = Math.max(bow, -poseOnRoute(routeIndex, u + along / routes[routeIndex].length).position.sub(trackFrame.position).dot(trackFrame.right));
+  const platformOffset = size === 'grand' ? -18.4 : -10.55 - bow;
   platform.position.copy(trackFrame.position).addScaledVector(trackFrame.right, platformOffset).addScaledVector(trackFrame.up, 0.62);
   platform.quaternion.copy(trackQuaternion(trackFrame));
   const plinth = new THREE.Mesh(boxGeometry(platformWidth - 0.3, 2.4, platformLength - 0.3, 5), materials.stone);

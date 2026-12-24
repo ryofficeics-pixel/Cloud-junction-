@@ -9,6 +9,7 @@ import world from './world.json';
 const SPAN = 1.16;
 const BORE = { half: 8, spring: 6, crown: 14 };
 const CHUNK = 48;
+const FORECOURT = 21; // half width of the level ground in front of a tunnel portal
 const DECK = -1.55; // ground beside the track, relative to the rail
 
 const smoothstep = (a, b, value) => { const t = Math.max(0, Math.min(1, (value - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -60,6 +61,7 @@ class Land {
       }
     }
     this.tunnelRanges = [];
+    this.mouths = [];
     this.spanRanges = [];
   }
 
@@ -106,6 +108,14 @@ class Land {
     return false;
   }
 
+  /** Is this spot in front of a tunnel portal, where planting would hide it? */
+  beforePortal(x, z) {
+    return this.mouths.some((mouth) => {
+      const out = (x - mouth.x) * mouth.outX + (z - mouth.z) * mouth.outZ;
+      return out > -4 && out < 52 && Math.abs((x - mouth.x) * mouth.outZ - (z - mouth.z) * mouth.outX) < FORECOURT;
+    });
+  }
+
   /** Shape the ground around the line and decide where it tunnels or needs a viaduct. */
   conform(route, stations) {
     const step = 3;
@@ -136,6 +146,16 @@ class Land {
     runs(3).forEach(([from, to]) => { for (let index = from; index <= to; index += 1) if (samples[index].state !== 2) samples[index].state = to - from >= 8 ? 3 : 1; });
     runs(2).forEach(([from, to]) => this.tunnelRanges.push({ routeIndex: route.index, from: samples[from].distance, to: samples[to].distance }));
     runs(3).forEach(([from, to]) => this.spanRanges.push({ routeIndex: route.index, from: samples[from].distance, to: samples[to].distance }));
+
+    // Level the ground in front of each portal so its towers and wing walls stand on something.
+    runs(2).forEach(([from, to]) => [[from, -1], [to, 1]].forEach(([end, outward]) => {
+      for (let away = 1; away <= 12; away += 1) { const sample = samples[end + away * outward]; if (sample?.state === 1) sample.core = Math.max(sample.core, FORECOURT - Math.max(0, away - 9) * 4); }
+      const mouth = samples[end];
+      const beyond = samples[end + outward * 5];
+      if (!beyond) return;
+      const length = Math.hypot(beyond.x - mouth.x, beyond.z - mouth.z);
+      this.mouths.push({ x: mouth.x, y: mouth.y, z: mouth.z, outX: (beyond.x - mouth.x) / length, outZ: (beyond.z - mouth.z) / length });
+    }));
 
     this.vergeSamples = samples.map((sample, index) => {
       const next = samples[Math.min(samples.length - 1, index + 1)];
@@ -279,25 +299,25 @@ class Land {
       extra.set(extra.subarray(source * 4, source * 4 + 4), vertex * 4);
     });
     const attributes = { position: new THREE.BufferAttribute(positions, 3), normal: new THREE.BufferAttribute(normals, 3), cover: new THREE.BufferAttribute(cover, 4, true), extra: new THREE.BufferAttribute(extra, 4, true) };
-    const triangle = (indices, a, b, c) => {
+    const triangle = (indices, a, b, c, cut) => {
       const [i, j, k] = [slot[a], slot[b], slot[c]];
       const floor = this.floor + 3;
       if (heights[i] < floor && heights[j] < floor && heights[k] < floor) return;
-      // Leave the tunnel mouth open where the cutting meets the bore.
-      const mouth = (this.state[i] === 2 || this.state[j] === 2 || this.state[k] === 2) && (this.state[i] === 1 || this.state[j] === 1 || this.state[k] === 1);
-      if (mouth && Math.min(this.lateral[i], this.lateral[j], this.lateral[k]) < 10) return;
-      indices.push(a, b, c);
+      // The slope that closes over a tunnel mouth is cut to the shape of the bore, never dropped whole.
+      const over = (this.state[i] === 2 || this.state[j] === 2 || this.state[k] === 2) && (this.state[i] === 1 || this.state[j] === 1 || this.state[k] === 1);
+      if (!over || !this.cutMouth(cut, [a, b, c], attributes, originX, originZ)) indices.push(a, b, c);
     };
     const level = (stride) => {
       const indices = [];
+      const cut = { position: [], normal: [], cover: [], extra: [] };
       for (let r = 0; r + stride < down; r += stride) {
         for (let c = 0; c + stride < across; c += stride) {
           const a = r * across + c;
           const b = a + stride;
           const d = a + stride * across;
           const e = d + stride;
-          if (Math.abs(heights[slot[a]] - heights[slot[e]]) < Math.abs(heights[slot[b]] - heights[slot[d]])) { triangle(indices, a, d, e); triangle(indices, a, e, b); }
-          else { triangle(indices, a, d, b); triangle(indices, b, d, e); }
+          if (Math.abs(heights[slot[a]] - heights[slot[e]]) < Math.abs(heights[slot[b]] - heights[slot[d]])) { triangle(indices, a, d, e, cut); triangle(indices, a, e, b, cut); }
+          else { triangle(indices, a, d, b, cut); triangle(indices, b, d, e, cut); }
         }
       }
       for (let order = 0; order < edge.length; order += stride) {
@@ -314,6 +334,15 @@ class Land {
       const mesh = new THREE.Mesh(geometry, material);
       mesh.receiveShadow = true;
       mesh.castShadow = quality !== 'low' && stride <= 2;
+      if (cut.position.length) {
+        const trimmed = new THREE.BufferGeometry();
+        ['position', 'normal'].forEach((name) => trimmed.setAttribute(name, new THREE.Float32BufferAttribute(cut[name], 3)));
+        ['cover', 'extra'].forEach((name) => trimmed.setAttribute(name, new THREE.Uint8BufferAttribute(cut[name], 4, true)));
+        const rim = new THREE.Mesh(trimmed, material);
+        rim.receiveShadow = true;
+        rim.castShadow = mesh.castShadow;
+        mesh.add(rim);
+      }
       return mesh;
     };
     const lod = new THREE.LOD();
@@ -331,6 +360,40 @@ class Land {
     add(2, quality === 'high' ? 620 : 520);
     if (!hasTrack) { add(4, 1250); if (base === 1) add(8, 2400); }
     this.group.add(lod);
+  }
+
+  /** Subtract the bore from one terrain triangle. Returns false, adding nothing, if they do not meet. */
+  cutMouth(cut, corners, attributes, originX, originZ) {
+    const names = ['position', 'normal', 'cover', 'extra'];
+    const vertex = (index) => names.map((name) => { const { array, itemSize } = attributes[name]; return Array.from(array.subarray(index * itemSize, (index + 1) * itemSize)); });
+    let inside = corners.map(vertex);
+    const centreX = originX + (inside[0][0][0] + inside[1][0][0] + inside[2][0][0]) / 3;
+    const centreZ = originZ + (inside[0][0][2] + inside[1][0][2] + inside[2][0][2]) / 3;
+    const mouth = this.mouths.reduce((best, item) => (!best || Math.hypot(item.x - centreX, item.z - centreZ) < Math.hypot(best.x - centreX, best.z - centreZ) ? item : best), null);
+    if (!mouth) return false;
+    const across = ([position]) => (originX + position[0] - mouth.x) * mouth.outZ - (originZ + position[2] - mouth.z) * mouth.outX;
+    const half = BORE.half + 0.3;
+    const planes = [(v) => across(v) - half, (v) => -across(v) - half, (v) => v[0][1] - mouth.y - BORE.crown - 0.3, (v) => mouth.y - 1.45 - v[0][1]];
+    const pieces = [];
+    for (const plane of planes) {
+      const kept = [];
+      const outside = [];
+      inside.forEach((from, index) => {
+        const to = inside[(index + 1) % inside.length];
+        const [start, end] = [plane(from), plane(to)];
+        (start > 0 ? outside : kept).push(from);
+        if (start > 0 === end > 0) return;
+        const t = start / (start - end);
+        const split = from.map((values, field) => values.map((value, axis) => value + (to[field][axis] - value) * t));
+        kept.push(split);
+        outside.push(split);
+      });
+      if (outside.length > 2) pieces.push(outside);
+      inside = kept;
+      if (inside.length < 3) return false;
+    }
+    pieces.forEach((piece) => { for (let index = 1; index < piece.length - 1; index += 1) [piece[0], piece[index], piece[index + 1]].forEach((item) => names.forEach((name, field) => cut[name].push(...item[field]))); });
+    return true;
   }
 
   /** cover: sand, snow, occlusion, variation. extra: water flow, gravel, lushness. */

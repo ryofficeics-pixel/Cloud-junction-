@@ -27,7 +27,7 @@ ASSETS = {
     'city': {**{f'tower_{i}': ((lambda i=i: bd.tower(f'tower_{i}', 200 + i, TOWERS[i])), 9, True) for i in range(5)}, 'clock_tower': (bd.clock_tower, 8, True)},
     'station': {'station_house': (bd.station_house, 5, True), 'train_shed': (bd.shed, 10, True), 'platform_small': (lambda: bd.platform('platform_small', 14, 52, 4), 3, False), 'platform_grand': (lambda: bd.platform('platform_grand', 30, 150, 7), 3, False), 'platform_island': (lambda: bd.platform('platform_island', 9, 150, 7), 3, False),
         'house_0': (lambda: bd.cottage('house_0', 11), 5, True), 'house_1': (lambda: bd.cottage('house_1', 12, 12, 10, 4.8, 4.2, wing=True), 5, True), 'house_2': (lambda: bd.cottage('house_2', 13, 11, 10.5, 5.2, 4.2, tall=True), 5, True)},
-    'bridges': {'viaduct_bay': (bd.viaduct, 7, False), 'steel_bay': (bd.trestle, 5, False), 'suspension_bay': (bd.suspension, 5, False), 'sky_bridge': (bd.aqueduct_bridge, 4, False), 'cable_pylon': (bd.pylon, 4, False)},
+    'bridges': {'viaduct_bay': (bd.viaduct, 7, False), 'steel_bay': (bd.trestle, 5, False), 'steel_span': (lambda: bd.trestle(False), 5, False), 'suspension_bay': (bd.suspension, 5, False), 'sky_bridge': (bd.aqueduct_bridge, 4, False), 'cable_pylon': (bd.pylon, 4, False)},
     'sky': {'airship': (bd.airship, 5, False), 'gondola_cabin': (bd.cabin, 3, False), 'observatory': (bd.observatory, 7, True), 'windmill': (lambda: bd.windmill()[0], 6, True), 'windmill_blades': (lambda: bd.windmill()[1], 0, False), **{b.name: ((lambda i=i: nt.aurelion()[i][0]), 0, False) for i, (b, _) in enumerate(nt.aurelion())}},
     'props': {b.name: ((lambda i=i: bd.props()[i]), 1.5, b.name != 'fence') for i, b in enumerate(bd.props())},
     'nature': {}, 'biomes': bm.ASSETS,

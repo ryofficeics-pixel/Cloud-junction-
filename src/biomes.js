@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { spawn } from './assets.js';
+import { assetReach, spawn } from './assets.js';
 
 // Plants, buildings and landmarks for each landmass, placed by slope, height and distance to the line.
 
@@ -16,8 +16,13 @@ export function furnishLand(land, tools) {
   };
   const place = (x, y, z, yaw, sx, sy = sx) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), new THREE.Vector3(sx, sy, sx));
   const put = (name, x, z, scale, tints = {}, options = {}, sink = 0.2, stretch = 1) => {
-    if (!/^(tuft|bush)/.test(name)) land.addObstacle(x, z, name.startsWith('crag') || name === 'rock_arch' ? 7 * scale : name.startsWith('rock') ? 1.6 * scale : 1.7);
-    batch.add(tile(x, z), name, place(x, land.heightAt(x, z) - sink, z, range(0, 6.283), scale, scale * stretch), tints, options);
+    const yaw = range(0, 6.283);
+    if (!/^(tuft|bush)/.test(name)) {
+      // Whole crowns, not just trunks, stay out of the trains' way and off the tunnel portals.
+      if (trackDistance(x, land.heightAt(x, z) + 3, z, 60, 60) < assetReach(name) * scale + 4.4 || land.beforePortal(x, z)) return;
+      land.addObstacle(x, z, name.startsWith('crag') || name === 'rock_arch' ? 7 * scale : name.startsWith('rock') ? 1.6 * scale : 1.7);
+    }
+    batch.add(tile(x, z), name, place(x, land.heightAt(x, z) - sink, z, yaw, scale, scale * stretch), tints, options);
   };
   // Keep tall planting off the platforms so the station stays in view.
   const atStation = (x, z, clearance) => clearance >= 10 && stations.some(({ position, tangent, side }) => Math.abs((x - position.x) * tangent.x + (z - position.z) * tangent.z) < 105 && Math.abs((x - position.x) * side.x + (z - position.z) * side.z) < 42);

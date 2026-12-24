@@ -234,6 +234,21 @@ export function spawn(name, tints = {}, options = {}) {
   return group;
 }
 
+const reaches = new Map();
+/** Widest horizontal reach of an asset from its origin: how far a crown spreads beyond its trunk. */
+export function assetReach(name) {
+  if (!reaches.has(name)) {
+    const point = new THREE.Vector3();
+    let reach = 0;
+    assets.get(name).forEach(({ geometry, matrix }) => {
+      const { position } = geometry.attributes;
+      for (let index = 0; index < position.count; index += 1) { point.fromBufferAttribute(position, index).applyMatrix4(matrix); reach = Math.max(reach, Math.hypot(point.x, point.z)); }
+    });
+    reaches.set(name, reach);
+  }
+  return reaches.get(name);
+}
+
 const composed = new THREE.Matrix4();
 /** Instanced copies sharing one set of draw calls; frustum-culled as a cluster. */
 export function spawnInstances(name, matrices, tints = {}, options = {}) {

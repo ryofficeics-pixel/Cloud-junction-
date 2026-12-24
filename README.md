@@ -51,7 +51,7 @@ Touch controls expose the same functions on mobile. Graphics automatically defau
 - Six active multi-car trains with separate locomotive and carriage placement
 - Grand Cloud Junction is a through station: one straight main line under the train shed, a second platform road with a parked train, and turnouts in each throat where the three routes diverge and rejoin
 - Three long routes whose loops nest in plan, so no two lines cross at grade; track is level across the hub and every station island
-- In development (`npm run dev`) a railway clearance audit warns in the console if any line cuts through an island or meets another line
+- In development (`npm run dev`) a railway clearance audit warns in the console if any line cuts through an island or meets another line; `tests/clearance.js` checks every piece of scenery against the train envelope and every tunnel mouth for holes
 - Simplified block occupancy, signal aspects, collision spacing, station stops, acceleration, braking, grades, and curve speed limits
 - Walk-in detail cabs for all five engine types: working gauges, levers, wipers, firebox and a live route board, with light baked in Cycles
 - Eight camera modes, live network map, destination selection, day/night cycle, local climates plus five fixed weather modes, and procedural Web Audio
