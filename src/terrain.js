@@ -369,7 +369,7 @@ class Land {
     geometry.setAttribute('normal', new THREE.Float32BufferAttribute(positions.map((_, index) => (index % 3 === 1 ? 1 : 0)), 3));
     geometry.setAttribute('depth', new THREE.Float32BufferAttribute(depths, 2));
     geometry.setIndex(indices);
-    const sea = new THREE.Mesh(geometry, seaMaterial(quality));
+    const sea = new THREE.Mesh(geometry, seaMaterial(quality, this));
     sea.position.set(this.x, this.sea, this.z);
     sea.receiveShadow = true;
     sea.renderOrder = 2;
@@ -474,18 +474,28 @@ function terrainMaterial(land, quality) {
   return material;
 }
 
-function seaMaterial(quality) {
+function seaMaterial(quality, land) {
+  // Water depth per texel keeps the shoreline and foam crisp however coarse the sea mesh is.
+  const { size, heights, sea } = land;
+  const texels = Uint16Array.from({ length: size * size }, (_, index) => THREE.DataUtils.toHalfFloat(clamp(sea - heights[index], -20, 60)));
+  const depthMap = new THREE.DataTexture(texels, size, size, THREE.RedFormat, THREE.HalfFloatType);
+  depthMap.minFilter = THREE.LinearFilter;
+  depthMap.magFilter = THREE.LinearFilter;
+  depthMap.needsUpdate = true;
   const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.09, metalness: 0, transparent: true, envMapIntensity: 1.15 });
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = shared.time;
+    shader.uniforms.uDepth = { value: depthMap };
+    shader.uniforms.uGrid = { value: new THREE.Vector4(land.x - land.half, land.z - land.half, 1 / (land.cell * size), 0.5 / size) };
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec2 depth;\nvarying vec2 vDepth;\nvarying vec3 vWorldP;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvDepth = depth; vWorldP = (modelMatrix * vec4(position, 1.0)).xyz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nuniform float uTime;\nvarying vec2 vDepth;\nvarying vec3 vWorldP;\n${NOISE}
+      .replace('#include <common>', `#include <common>\nuniform float uTime;\nvarying vec2 vDepth;\nvarying vec3 vWorldP;\nuniform sampler2D uDepth;\nuniform vec4 uGrid;\n${NOISE}
         float swell(vec2 p){ return fbm(p * 0.045 + uTime * 0.05) * 1.6 + ${quality === 'low' ? 'noise(p * 0.3 - uTime * 0.4) * 0.3' : 'fbm(p * 0.19 - vec2(uTime * 0.16, uTime * 0.09)) * 0.55 + noise(p * 0.9 + uTime * 0.6) * 0.07'}; }`)
       .replace('#include <map_fragment>', `
-        float deep = max(vDepth.x, 0.0);
+        float under = texture2D(uDepth, (vWorldP.xz - uGrid.xy) * uGrid.z + uGrid.w).r;
+        float deep = max(under, 0.0);
         vec3 shallow = vec3(0.22, 0.78, 0.72), mid = vec3(0.03, 0.42, 0.52), abyss = vec3(0.012, 0.12, 0.26);
         vec3 water = mix(mix(shallow, mid, smoothstep(0.5, 9.0, deep)), abyss, smoothstep(8.0, 34.0, deep));
         float roll = sin(deep * 2.3 + uTime * 0.9 + 3.0 * noise(vWorldP.xz * 0.05));
@@ -493,7 +503,7 @@ function seaMaterial(quality) {
         float foam = smoothstep(0.45, 0.95, roll) * smoothstep(4.2, 0.6, deep) * smoothstep(0.28, 0.62, lace) + smoothstep(0.55, 0.05, deep) * smoothstep(0.2, 0.5, lace);
         foam += smoothstep(0.965, 1.0, vDepth.y) * (0.35 + 0.65 * lace);
         diffuseColor.rgb = mix(water, vec3(0.95, 0.98, 1.0), clamp(foam, 0.0, 1.0));
-        diffuseColor.a = max(smoothstep(-0.05, 0.9, vDepth.x) * mix(0.62, 0.97, smoothstep(0.3, 11.0, deep)), clamp(foam, 0.0, 1.0) * step(0.0, vDepth.x));`)
+        diffuseColor.a = max(smoothstep(-0.05, 0.9, under) * mix(0.62, 0.97, smoothstep(0.3, 11.0, deep)), clamp(foam, 0.0, 1.0) * step(0.0, under));`)
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.8, clamp(foam, 0.0, 1.0));')
       .replace('#include <normal_fragment_maps>', `
         float away = length(vViewPosition);

@@ -1134,13 +1134,30 @@ function updateTrainVisual(train, delta) {
   });
 }
 
+// Metres past the hub (negative on approach); every line shares this stretch of track.
+const SHARED_MAIN = 450;
+function hubOffset(train) {
+  const { length } = routes[train.routeIndex];
+  return train.u > 0.5 ? (train.u - 1) * length : train.u * length;
+}
+
+/** Clear track between this locomotive and the tail of the next train, on its line or the shared main. */
 function distanceToTrainAhead(train) {
-  const sameRoute = trains.filter((candidate) => candidate !== train && candidate.routeIndex === train.routeIndex && candidate.direction === train.direction);
   let nearest = Infinity;
-  sameRoute.forEach((candidate) => {
-    let normalizedDistance = (candidate.u - train.u) * train.direction;
-    if (normalizedDistance <= 0) normalizedDistance += 1;
-    nearest = Math.min(nearest, normalizedDistance * routes[train.routeIndex].length);
+  const { length } = routes[train.routeIndex];
+  const offset = hubOffset(train);
+  trains.forEach((candidate) => {
+    if (candidate === train || candidate.direction !== train.direction) return;
+    let gap = Infinity;
+    if (candidate.routeIndex === train.routeIndex) {
+      gap = (candidate.u - train.u) * train.direction * length;
+      if (gap <= 0) gap += length;
+    } else {
+      const other = hubOffset(candidate);
+      const lead = (other - offset) * train.direction;
+      if (Math.abs(offset) < SHARED_MAIN && Math.abs(other) < SHARED_MAIN && (lead > 0 || (lead === 0 && candidate.index < train.index))) gap = lead;
+    }
+    nearest = Math.min(nearest, gap - candidate.parts[candidate.parts.length - 1].offset);
   });
   return nearest;
 }
@@ -1177,13 +1194,13 @@ function updateTrainPhysics(train, delta) {
   if (train.atStation) {
     train.dwell -= delta;
     train.speed = 0;
-    if (train.dwell <= 0) departJunction(train);
+    if (train.dwell <= 0 && distanceToTrainAhead(train) > 60) departJunction(train);
     updateTrainVisual(train, delta);
     return;
   }
   const route = routes[train.routeIndex];
   const distanceAhead = distanceToTrainAhead(train);
-  const safetyFactor = distanceAhead < 90 ? 0 : distanceAhead < 210 ? (distanceAhead - 90) / 120 : 1;
+  const safetyFactor = clamp((distanceAhead - 34) / 170, 0, 1);
   if (train.auto) {
     let targetSpeed = train.maxSpeed * curveSpeedFactor(train) * safetyFactor;
     const distanceToJunction = train.direction > 0 ? (1 - train.u) * route.length : train.u * route.length;
@@ -1335,8 +1352,8 @@ function updateTimeOfDay(delta) {
   uniforms.night.value = night;
   hemisphere.color.copy(palette.top).lerp(palette.horizon, 0.45);
   hemisphere.groundColor.copy(palette.bottom);
-  hemisphere.intensity = (0.55 + night * 0.7 + state.lightning * 3.2) * (1 - shelter * 0.86);
-  scene.environmentIntensity = (0.72 + night * 0.35) * (1 - shelter * 0.86);
+  hemisphere.intensity = (0.55 + night * (0.7 + overcast * 0.9) + state.lightning * 3.2) * (1 - shelter * 0.86);
+  scene.environmentIntensity = (0.72 + night * (0.35 + overcast * 0.6)) * (1 - shelter * 0.86);
   starField.material.opacity = night * (1 - overcast);
   updateGlow(clamp(night + overcast * 0.35, 0, 1));
   const haze = palette.horizon.clone().lerp(palette.bottom, 0.25);
@@ -2243,7 +2260,7 @@ async function initialize() {
   if (import.meta.env.DEV) {
     const problems = auditRailwayClearance();
     window.__CJ_RAIL_AUDIT__ = problems;
-    window.__CJ_DEBUG__ = { scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, THREE, platforms: platformRecords };
+    window.__CJ_DEBUG__ = { updateTrainPhysics, scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, THREE, platforms: platformRecords };
     window.__CJ_LIFE__ = skyLife.counts;
     if (problems.length) console.warn(`Railway clearance: ${problems.length} problems`, problems.slice(0, 20));
   }
