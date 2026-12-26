@@ -68,21 +68,31 @@ export async function loadAssets(renderer, level, onProgress) {
 
 export function getTexture(name) { return textures[name]; }
 
+const WEATHERED = new Set(['paint', 'band', 'roofpaint', 'red']);
+
 function patchBaked(material) {
+  const worn = WEATHERED.has(material.name) && quality !== 'low';
   // r: Cycles occlusion, g: spill light from lit windows and lamps (square-root encoded).
   material.aoMap = textures.bake;
   material.aoMapIntensity = 1;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uSpill = shared.spill;
+    if (worn) shader.uniforms.uGrime = { value: textures.rock };
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uSpill;')
+      .replace('#include <common>', `#include <common>\nuniform float uSpill;${worn ? '\nuniform sampler2D uGrime;' : ''}`)
+      // Road dirt gathers in the seams and dulls the enamel in patches.
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        ${worn ? `float seams = 1.0 - texture2D(aoMap, vAoMapUv).r;
+        float grime = clamp(seams * 0.75 + smoothstep(0.35, 0.75, texture2D(uGrime, vAoMapUv * 9.0).g) * 0.32, 0.0, 1.0);
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.5, 0.45, 0.4) + 0.012, grime * 0.7);
+        roughnessFactor = min(1.0, roughnessFactor + grime * 0.3);` : ''}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         vec3 bakeTexel = texture2D(aoMap, vAoMapUv).rgb;
         totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.55, 0.2) * bakeTexel.g * bakeTexel.g * uSpill;`)
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>
         reflectedLight.directDiffuse *= mix(1.0, ambientOcclusion, 0.4);`);
   };
-  material.customProgramCacheKey = () => 'baked';
+  material.customProgramCacheKey = () => `baked-${worn}`;
 }
 
 function patchFoliage(material, name) {
@@ -106,7 +116,8 @@ function patchFoliage(material, name) {
         // Dissolve foliage that would otherwise block the lens.
         float lens = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         if (length(vViewPosition) < mix(7.0, 24.0, lens) && ${name === 'blade' || name.startsWith('flower') ? 'false' : 'true'}) discard;
-        ${name.startsWith('flower') ? '' : 'diffuseColor.rgb *= mix(vec3(0.84, 0.94, 0.86), vec3(1.2, 1.06, 0.8), vSeed);'}
+        ${name.startsWith('flower') ? '' : `vec3 season = diffuse.r > diffuse.g * 1.03 ? mix(vec3(0.84, 0.88, 0.92), vec3(1.14, 1.08, 1.0), vSeed) : mix(vec3(0.84, 0.94, 0.86), vec3(1.2, 1.06, 0.8), vSeed);
+        diffuseColor.rgb *= season;`}
         ${name === 'blade' ? 'diffuseColor.rgb *= mix(0.5, 1.25, clamp(vHeight, 0.0, 1.0));' : ''}`)
       // Normals were bent outwards in Blender, so never flip them for back faces.
       .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal);\nvec3 nonPerturbedNormal = normal;')

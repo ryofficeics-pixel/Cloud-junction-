@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { assetReach, spawn } from './assets.js';
+import { addGrove } from './climate.js';
 
 // Plants, buildings and landmarks for each landmass, placed by slope, height and distance to the line.
 
 const TILE = 400;
+export const BLOSSOM_TINTS = [{ leaves: 'f7bccb', leafcore: 'c98495' }, { leaves: 'fbd3dc', leafcore: 'd49aa8' }, { leaves: 'f3a9bf', leafcore: 'b87086' }];
+export const MAPLE_TINTS = [{ leaves: 'd8432a', leafcore: '8c2a20' }, { leaves: 'e9782c', leafcore: 'a34a1e' }, { leaves: 'f0a838', leafcore: 'b06c22' }, { leaves: 'c4342c', leafcore: '7a221f' }];
 
 export function furnishLand(land, tools) {
   const { batch, group, range, random, quality, trackDistance, registerOccluder, stations } = tools;
@@ -17,6 +20,7 @@ export function furnishLand(land, tools) {
   const place = (x, y, z, yaw, sx, sy = sx) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw), new THREE.Vector3(sx, sy, sx));
   const put = (name, x, z, scale, tints = {}, options = {}, sink = 0.2, stretch = 1) => {
     const yaw = range(0, 6.283);
+    if (land.lakeAt(x, z) < 1.12) return;
     if (!/^(tuft|bush)/.test(name)) {
       // Whole crowns, not just trunks, stay out of the trains' way and off the tunnel portals.
       if (trackDistance(x, land.heightAt(x, z) + 3, z, 60, 60) < assetReach(name) * scale + 4.4 || land.beforePortal(x, z)) return;
@@ -77,12 +81,19 @@ export function furnishLand(land, tools) {
     });
   };
 
+  telegraph(land, home, tools);
   if (land.biome === 'beach') {
     const { sea } = land;
+    // Beyond the station the coast turns to cherry groves; before it, palms.
+    const spring = (x, z) => (x - home.position.x) * home.tangent.x + (z - home.position.z) * home.tangent.z > 95;
+    const cherry = (x, y, z, track, index) => put(`tree_${index % 2}`, x, z, range(0.75, 1.15), BLOSSOM_TINTS[index % 3], { far: 'tree_far', range: near * 1.3 });
+    verge(1500, 10.5, 58, (x, y, z, up) => up > 0.72 && y > sea + 3.4 && spring(x, z), (x, y, z, index) => cherry(x, y, z, 0, index));
+    verge(1500, 5.6, 20, (x, y, z, up) => up > 0.74 && y > sea + 3 && spring(x, z), (x, y, z) => put('tuft_1', x, z, range(1.1, 1.9), { blade: '9aa83c', flowerA: 'f6c81e' }, { range: 240, shadow: false }, 0));
+    land.vergeSamples.filter((sample, index) => index % 60 === 0 && spring(sample.x, sample.z)).forEach((sample) => addGrove(sample.x, sample.z, 95, 'blossom'));
     const palms = (x, y, z, track, index) => put(`palm_${index % 2}`, x, z, range(0.75, 1.2), { frond: ['6f9f3e', '86ab48', '5f9440'][index % 3] }, { far: 'palm_far', range: near }, 0.3);
-    verge(720, 10, 90, (x, y, z, up) => up > 0.86 && y > sea + 2.6 && random() < 0.35 + grain(x, z) * 0.6, (x, y, z, index) => palms(x, y, z, 0, index));
+    verge(720, 10, 90, (x, y, z, up) => up > 0.86 && y > sea + 2.6 && !spring(x, z) && random() < 0.35 + grain(x, z) * 0.6, (x, y, z, index) => palms(x, y, z, 0, index));
     scatter(2600, 12, (x, y, z, up) => up > 0.84 && y > sea + 2.5 && y < sea + 70 && grain(x, z) > 0.42, palms);
-    scatter(3400, 12, (x, y, z, up) => up > 0.68 && y > sea + 16 && grain(x, z) < 0.62, (x, y, z, track, index) => put(`tree_${index % 2}`, x, z, range(0.6, 1.05), { leaves: ['86b548', '6fa34c'][index % 2], leafcore: '456f2e' }, { far: 'tree_far', range: near }));
+    scatter(3400, 12, (x, y, z, up) => up > 0.68 && y > sea + 16 && grain(x, z) < 0.62, (x, y, z, track, index) => (spring(x, z) && track < 400 && index % 3) ? cherry(x, y, z, track, index) : put(`tree_${index % 2}`, x, z, range(0.6, 1.05), { leaves: ['86b548', '6fa34c'][index % 2], leafcore: '456f2e' }, { far: 'tree_far', range: near }));
     verge(1500, 6, 60, (x, y, z, up) => up > 0.85 && y > sea + 4, (x, y, z, index) => put(`tuft_${index % 5 === 0 ? 1 : 0}`, x, z, range(0.8, 1.6), index % 5 === 0 ? { blade: 'c2bd6a', flowerA: 'f58fb0' } : { blade: 'c2bd6a' }, { range: 190, shadow: false }, 0));
     scatter(420, 14, (x, y, z, up) => y > sea - 7 && y < sea + 9 && up > 0.8, (x, y, z, track, index) => put(index % 9 === 0 ? 'crag_0' : `rock_${index % 2}`, x, z, index % 9 === 0 ? range(0.35, 0.8) : range(0.8, 2.6), { rock: 'fbe7c8' }, { range: 900 }, 0.6));
     scatter(90, 200, (x, y) => y > sea - 40 && y < sea - 9, (x, y, z, track, index) => { if (index % 3 === 0) put('crag_1', x, z, range(1.6, 3), { rock: 'f6e2c4' }, {}, 6, range(1.4, 2)); });
@@ -140,7 +151,22 @@ export function furnishLand(land, tools) {
     cableway(land, home, tools);
   } else if (land.biome === 'pine') {
     const pines = (x, y, z, track, index) => put(y > 735 ? 'snowpine_0' : 'pine_0', x, z, range(0.65, 1.3), y > 735 ? { needles: '5d8f78' } : { needles: ['5d9672', '6d9f6a', '4f8763'][index % 3], leafcore: '2f5a44' }, { far: y > 735 ? 'snowpine_far' : 'pine_far', range: near }, 0.4, range(0.9, 1.2));
-    verge(760, 12, 100, (x, y, z, up) => up > 0.72 && random() < 0.2 + grain(x, z), (x, y, z, index) => pines(x, y, z, 0, index));
+    // Maples line the railway and the lake; dark conifers stand behind them.
+    const maple = (x, y, z, track, index) => put(`tree_${index % 2}`, x, z, range(0.72, 1.18), MAPLE_TINTS[Math.floor(random() * 4)], { far: 'tree_far', range: near * 1.3 });
+    const { lake } = land;
+    if (lake) {
+      // A solid bank of colour behind the train, seen across the water, and an open near shore.
+      const wall = Math.round(150 * Math.max(0.5, density));
+      for (let index = 0; index < wall; index += 1) {
+        const along = range(-105, 105);
+        const reach = lake.away + range(12, 34);
+        const x = lake.x + lake.along.x * along + lake.out.x * -reach;
+        const z = lake.z + lake.along.z * along + lake.out.z * -reach;
+        if (land.heightAt(x, z) < 735) maple(x, 0, z, 0, index);
+      }
+    }
+    verge(1500, 11, 48, (x, y, z, up) => up > 0.72 && y < 720 && random() < 0.35 + grain(x, z) && land.lakeAt(x, z) > 1.7, (x, y, z, index) => maple(x, y, z, 0, index));
+    verge(560, 30, 100, (x, y, z, up) => up > 0.72 && random() < 0.2 + grain(x, z), (x, y, z, index) => pines(x, y, z, 0, index));
     scatter(6800, 13, (x, y, z, up) => up > 0.66 && grain(x, z) > 0.32 && flow(x, z) < 0.75, pines);
     verge(1700, 6, 55, (x, y, z, up) => up > 0.8, (x, y, z, index) => put(`tuft_${index % 4 === 0 ? 1 + (index % 8) / 4 : 0}`, x, z, range(0.8, 1.7), index % 8 === 0 ? { blade: '7fa355', flowerA: '9d7fd0' } : { blade: '7fa355' }, { range: 190, shadow: false }, 0));
     scatter(460, 12, (x, y, z, up) => up > 0.5, (x, y, z, track, index) => put(index % 7 === 0 ? 'crag_0' : `rock_${index % 2}`, x, z, index % 7 === 0 ? range(0.6, 1.4) : range(1, 2.8), { rock: 'cfcabd' }, { range: 1100 }, 1));
@@ -168,6 +194,49 @@ export function furnishLand(land, tools) {
     }
     if (lookout) { batch.add(group, 'observatory', place(lookout.x, lookout.y - 1.5, lookout.z, 0.6, 1), { roof: '5d6f7c', plaster: 'cfc8bd' }); registerOccluder(lookout.x, lookout.z, 18, lookout.y, lookout.y + 40); }
   }
+}
+
+/** Telegraph poles and drooping wires beside the line. */
+function telegraph(land, home, { group, trackDistance, getMaterial, quality }) {
+  const wire = [];
+  let last = null;
+  land.vergeSamples.forEach((sample) => {
+    if (last && sample.distance - last.distance < 42) return;
+    const reach = 8.6;
+    const x = sample.x - sample.side.x * reach;
+    const z = sample.z - sample.side.z * reach;
+    const y = land.heightAt(x, z);
+    if (y === -Infinity || y < sample.y - 6 || y > sample.y + 6 || (land.sea && y < land.sea + 1) || land.beforePortal(x, z) || land.lakeAt(x, z) < 1.1
+      || trackDistance(x, sample.y + 3, z, 40, 40) < 7.4 || Math.hypot(x - home.position.x, z - home.position.z) < 110) { last = null; return; }
+    const top = sample.y + 8.4;
+    const yaw = Math.atan2(sample.side.x, sample.side.z);
+    const turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    group.userData.poles ??= [];
+    group.userData.poles.push(new THREE.Matrix4().compose(new THREE.Vector3(x, y - 0.6, z), turn, new THREE.Vector3(1, (top - y + 1.4) / 10, 1)));
+    land.addObstacle(x, z, 0.8);
+    const pole = { x, z, top, distance: sample.distance, side: sample.side };
+    if (last && sample.distance - last.distance < 48) {
+      [-1, -0.45, 0.45, 1].forEach((offset) => {
+        const point = (t) => [last.x + (x - last.x) * t + sample.side.x * offset, last.top + (top - last.top) * t - 0.3 - 3.4 * t * (1 - t), last.z + (z - last.z) * t + sample.side.z * offset];
+        for (let step = 0; step < 6; step += 1) wire.push(...point(step / 6), ...point((step + 1) / 6));
+      });
+    }
+    last = pole;
+  });
+  const { poles } = group.userData;
+  if (!poles?.length) return;
+  const iron = getMaterial('wood', '6b5645');
+  const shapes = [new THREE.CylinderGeometry(0.13, 0.19, 10, 7).translate(0, 5, 0), new THREE.BoxGeometry(0.14, 0.14, 2.5).translate(0, 8.95, 0), new THREE.BoxGeometry(0.12, 0.12, 1.5).translate(0, 8.4, 0)];
+  shapes.forEach((shape, index) => {
+    const mesh = new THREE.InstancedMesh(shape, iron, poles.length);
+    poles.forEach((matrix, slot) => mesh.setMatrixAt(slot, matrix));
+    mesh.castShadow = quality !== 'low' && index === 0;
+    mesh.computeBoundingSphere();
+    group.add(mesh);
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(wire, 3));
+  group.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: 0x1d1b1a, transparent: true, opacity: 0.55 })));
 }
 
 /** Gondola line from the alpine station up to the best nearby summit. */

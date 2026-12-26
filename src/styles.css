@@ -194,6 +194,10 @@ button { color: inherit; }
 .lean-button { position: absolute; right: 16px; bottom: 140px; display: none; height: 42px; padding: 0 15px; border-radius: 11px; font-size: 10px; font-weight: 700; letter-spacing: .12em; pointer-events: auto; cursor: pointer; }
 .can-lean .lean-button { display: block; }
 
+/* Filming: the controls clear the frame until the screen is touched. */
+.film-view #hud > * { transition: opacity .6s; }
+.film-view.quiet #hud > * { opacity: 0; pointer-events: none; }
+
 /* The cab shows the route itself, so the console shrinks to leave its gauges in view. */
 .cab-view .drive-console { left: auto; right: 16px; grid-template: auto / auto 150px auto; width: auto; min-height: 0; transform: none; }
 .cab-view .destination-cluster { display: none; }

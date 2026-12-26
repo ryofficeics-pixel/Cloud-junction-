@@ -32,3 +32,10 @@ Scenery must respect the railway: city towers, houses and station buildings are 
 - Colour stays warm and painterly. Snow shadows are blue, desert shadows red-brown; no landmass is neutral grey.
 - Cabs are workplaces: brass, enamel, worn timber and leather, legible dials and signs of a crew. Every gauge shows real train state and every main lever can be dragged.
 - New scenery respects `horizontalTrackDistance`, keeps platforms in view and registers occluders for the cameras.
+
+## Light and film
+
+- Low, raking sun; ground mist that catches it; cool shadows against warm highlights. Colour is restrained like a film print, never neon.
+- Every season has a home: cherry blossom on the garden and meadow islands and the far coast, maples in Pinewood Highlands with a lake that mirrors the train, powder snow on Frostpeak.
+- Passing trains disturb the world: snow, spray, petals and leaves follow the wheels, and headlights cut through mist.
+- The FILM camera only cuts to shots with a clear view of the train. Mirrored water, sun shafts and lens effects switch off by quality tier.

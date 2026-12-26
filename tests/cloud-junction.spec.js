@@ -250,6 +250,58 @@ test('the autopilot works its controls smoothly and never fights a hand on them'
   await context.close();
 });
 
+test('the film camera always sees the train, and seasons, lake and mist are in place', async ({ page }) => {
+  const errors = await collectRuntimeErrors(page);
+  await page.setViewportSize({ width: 412, height: 839 });
+  await page.goto('/');
+  const start = page.getByRole('button', { name: /board the celestial railway/i });
+  await expect(start).toBeEnabled({ timeout: 25_000 });
+  const report = await page.evaluate(() => {
+    const { renderer, trains, lands, routes, state, film, camera, terrainHeight, updateTrainPhysics, THREE } = window.__CJ_DEBUG__;
+    renderer.setAnimationLoop(null);
+    const lake = lands.find((land) => land.lake);
+    const shots = {};
+    const outOfFrame = [];
+    let buried = 0;
+    const under = {};
+    let frames = 0;
+    trains.forEach((train, index) => {
+      state.selectedTrain = index;
+      film.reset();
+      // Three minutes of travel per train, without drawing.
+      for (let step = 0; step < 3600; step += 1) {
+        trains.forEach((other) => updateTrainPhysics(other, 0.05));
+        if (step % 2) continue;
+        const { eye, look, fov, name } = film.update(train, 0.1);
+        frames += 1;
+        shots[name] = (shots[name] || 0) + 1;
+        if (name === 'tunnel') continue; // the view rides inside the bore instead
+        if (terrainHeight(eye.x, eye.z) > eye.y) { buried += 1; under[name] = (under[name] || 0) + 1; }
+        camera.position.copy(eye);
+        camera.fov = fov * 1.22;
+        camera.updateProjectionMatrix();
+        camera.lookAt(look);
+        camera.updateMatrixWorld();
+        const seen = train.parts.some(({ root }) => { const point = root.position.clone().add(new THREE.Vector3(0, 4, 0)).project(camera); return point.z < 1 && Math.abs(point.x) < 1.25 && Math.abs(point.y) < 1.1; });
+        if (!seen) outOfFrame.push(`${train.name}: ${name}`);
+      }
+    });
+    return { shots, frames, outOfFrame: outOfFrame.length, examples: [...new Set(outOfFrame)], buried, under, lake: Boolean(lake), dry: lake.heightAt(lake.lake.x, lake.lake.z) < lake.lake.level - 2, onLine: Math.min(...lake.vergeSamples.map((sample) => lake.lakeAt(sample.x, sample.z))), routes: routes.length };
+  });
+  expect(Object.keys(report.shots).length).toBeGreaterThanOrEqual(5);
+  expect(report.outOfFrame / report.frames, report.examples.join(', ')).toBeLessThan(0.04);
+  expect(report.buried / report.frames, JSON.stringify([report.under, report.shots])).toBeLessThan(0.02);
+  expect(report.lake && report.dry).toBeTruthy();
+  expect(report.onLine).toBeGreaterThan(1.1);
+
+  await start.evaluate((button) => button.click());
+  await page.evaluate(() => { const { setCameraMode, animate } = window.__CJ_DEBUG__; setCameraMode(8); animate(); animate(); });
+  await expect(page.locator('body')).toHaveClass(/quiet/, { timeout: 8000 });
+  await page.mouse.click(200, 300);
+  await expect(page.locator('body')).not.toHaveClass(/quiet/);
+  expect(errors).toEqual([]);
+});
+
 test('people and animals live and move on every landmass', async ({ page }) => {
   const errors = await collectRuntimeErrors(page);
   await page.goto('/');

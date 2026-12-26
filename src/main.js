@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 import './styles.css';
 import { createSkyLife, isNearWhaleRoute } from './life.js';
-import { Batcher, getMaterial, groundMaterial, loadAssets, shared, spawn, updateGlow } from './assets.js';
+import { Batcher, assetReach, getMaterial, groundMaterial, loadAssets, shared, spawn, updateGlow } from './assets.js';
 import { CloudField, SkyEnvironment, Steam, createCloudFloor, createSkyMaterial, createWaterfall, updateCloudLight } from './sky.js';
 import { RenderPipeline } from './render.js';
 import { buildTunnels, clearTerrain, landAt, lands, loadLands, terrainHeight, tunnelDepth, tunnels } from './terrain.js';
-import { Precipitation, climate, updateClimate } from './climate.js';
-import { furnishLand } from './biomes.js';
+import { Precipitation, addGrove, climate, updateClimate } from './climate.js';
+import { WaterMirror, updateMist } from './atmosphere.js';
+import { BLOSSOM_TINTS, MAPLE_TINTS, furnishLand } from './biomes.js';
+import { FilmCamera } from './cinema.js';
+import { Wake } from './wake.js';
 import { Cab, cabNight, loadCab } from './cab.js';
 import world from './world.json';
 
@@ -37,8 +40,8 @@ const qualityProfiles = {
   high: { pixelRatio: 1.75, shadows: true, shadowSize: 2048, clouds: 560, farIslands: 44, treeLimit: 820, grass: 1, trackStep: 8, weatherParticles: 850, drawDistance: 9500 },
 };
 
-const cameraModes = ['CHASE', 'LOCOMOTIVE POV', 'PASSENGER WINDOW', 'SIDE CINEMATIC', 'ORBIT', "BIRD'S-EYE", 'MAP', 'SKY CINEMATIC'];
-const cameraShortLabels = ['CHASE', 'CAB', 'WINDOW', 'SIDE', 'ORBIT', 'AERIAL', 'MAP', 'SKY'];
+const cameraModes = ['CHASE', 'LOCOMOTIVE POV', 'PASSENGER WINDOW', 'SIDE CINEMATIC', 'ORBIT', "BIRD'S-EYE", 'MAP', 'SKY CINEMATIC', 'FILM'];
+const cameraShortLabels = ['CHASE', 'CAB', 'WINDOW', 'SIDE', 'ORBIT', 'AERIAL', 'MAP', 'SKY', 'FILM'];
 const routeNames = world.routes.map((route) => route.name);
 
 const CAB_FOV = 66;
@@ -65,6 +68,10 @@ let pipeline;
 let environment;
 const batch = new Batcher();
 let precipitation;
+let waterMirror;
+let wake;
+let film;
+let framing = null;
 let routes = [];
 let trains = [];
 let signals = [];
@@ -633,7 +640,7 @@ function createFloatingIsland(options) {
   for (let index = 0; index < trees; index += 1) {
     const local = islandPlacement(position, radius, 0.06, 0.86, 12);
     if (!local) continue;
-    const treeType = biome === 'frost' || biome === 'pine' ? 'pine' : biome === 'mango' ? 'gold' : biome === 'garden' && index % 4 === 0 ? 'blossom' : 'leaf';
+    const treeType = biome === 'frost' ? 'pine' : biome === 'pine' ? (index % 2 ? 'pine' : 'maple') : biome === 'mango' ? 'gold' : biome === 'garden' ? 'blossom' : index % 3 === 0 ? 'blossom' : 'leaf';
     addTreePlacement(group, local.setY(TURF), range(0.62, 1.15) * (radius > 120 ? 1.15 : 1), treeType);
   }
   scatterGroundCover(group, position, radius, biome, Boolean(landmark || options.hub));
@@ -665,11 +672,48 @@ function createLabelSprite(text, width, position) {
   return sprite;
 }
 
+/** Cherry avenues over beds of yellow rapeseed, along the line on every garden and meadow island. */
+function plantBlossom() {
+  const keep = { low: 0.4, medium: 0.8, high: 1 }[state.quality];
+  islandRecords.filter((island) => (island.hub || island.landmark) && ['meadow', 'garden'].includes(island.biome)).forEach((island) => {
+    addGrove(island.x, island.z, island.radius, 'blossom');
+    const group = new THREE.Group();
+    group.position.set(island.x, island.y, island.z);
+    worldGroups.islands.add(group);
+    const station = stations.find(({ position }) => Math.hypot(position.x - island.x, position.z - island.z) < island.radius);
+    routes.forEach((route) => {
+      for (let distance = 0; distance < route.length; distance += 7.5) {
+        const frame = trackFrameAt(route.index, distance / route.length);
+        const { position } = frame;
+        const inside = (x, z, share) => Math.hypot(x - island.x, z - island.z) < island.radius * share;
+        if (!inside(position.x, position.z, 0.9) || Math.abs(position.y - island.y) > 12) continue;
+        // Leave the platforms in the open.
+        const open = !station || position.distanceTo(station.position) > (island.hub ? 128 : 66);
+        [-1, 1].forEach((side) => {
+          const spot = (reach) => { const x = position.x + frame.right.x * reach * side + range(-1.5, 1.5); const z = position.z + frame.right.z * reach * side + range(-1.5, 1.5); return { x, z, track: horizontalTrackDistance(x, position.y + 3, z, 40, 60) }; };
+          const free = ({ x, z }, radius) => cameraOccluders.every((item) => item.top < position.y || Math.hypot(item.x - x, item.z - z) > item.radius + radius);
+          for (let bed = 0; bed < 5 * keep; bed += 1) {
+            const flower = spot(range(5.6, 17));
+            if (flower.track > 5.2 && inside(flower.x, flower.z, 0.86) && free(flower, 1) && (open || flower.track > 12)) batch.add(group, 'tuft_1', placement(flower.x - island.x, TURF, flower.z - island.z, range(0, 6.28), range(1.1, 1.8)), { blade: '9aa83c', flowerA: 'f6c81e' }, { range: 260, shadow: false });
+          }
+          if (!open || random() > keep) return;
+          const tree = spot(range(10.5, 24));
+          const scale = range(0.72, 1.12);
+          const kind = `tree_${random() > 0.5 ? 1 : 0}`;
+          if (tree.track < assetReach(kind) * scale + 4.4 || !inside(tree.x, tree.z, 0.86) || !free(tree, 6)) return;
+          batch.add(group, kind, placement(tree.x - island.x, TURF, tree.z - island.z, range(0, 6.28), scale), BLOSSOM_TINTS[Math.floor(random() * BLOSSOM_TINTS.length)], { far: 'tree_far', range: { low: 60, medium: 150, high: 300 }[state.quality] });
+        });
+      }
+    });
+  });
+}
+
 function createVegetationInstances() {
   const palettes = {
     leaf: [{ leaves: '86b548', leafcore: '456f2e' }, { leaves: '9fbf4e', leafcore: '557a30' }, { leaves: '6fa34c', leafcore: '3f6b34' }],
     gold: [{ leaves: 'e8a33e', leafcore: '96602a' }, { leaves: 'dd7f3b', leafcore: '8a4a28' }],
-    blossom: [{ leaves: 'f6b7c4', leafcore: 'b06f7c' }],
+    blossom: BLOSSOM_TINTS,
+    maple: MAPLE_TINTS,
     pine: [{ needles: '5d9672', leafcore: '2f5a44' }, { needles: '6d9f6a', leafcore: '365f3c' }],
   };
   treePlacements.slice(0, qualityProfiles[state.quality].treeLimit).forEach(({ parent, position, scale, type }, index) => {
@@ -862,6 +906,7 @@ function createWorldRegions() {
     group.name = land.id;
     worldGroups.islands.add(group);
     land.build(group, state.quality);
+    land.waters.forEach(({ mesh, x, z, radius, level, reach }) => waterMirror.add(mesh, x, z, radius, level, reach));
     furnishLand(land, { batch, group, range, random, quality: state.quality, trackDistance: horizontalTrackDistance, registerOccluder, stations, boats, gondolas, arches: [], getMaterial });
   });
 
@@ -887,6 +932,7 @@ function createWorldRegions() {
   }
   createFloatingIsland({ hub: true, position: new THREE.Vector3(0, HUB_GROUND_Y - 0.2, 0), radius: 265, depth: 205, biome: 'meadow', houses: 26, trees: 90 });
   createGrandSkyCity();
+  plantBlossom();
   createVegetationInstances();
   createWindmillsAndObservatories();
   batch.flush();
@@ -1418,6 +1464,8 @@ function timePalette(time) {
 }
 
 const lightDirection = new THREE.Vector3();
+const sunShine = new THREE.Color();
+let mistFloor = null;
 const shadowRight = new THREE.Vector3();
 const shadowUp = new THREE.Vector3();
 const SHADOW_REACH = 210;
@@ -1433,7 +1481,7 @@ function updateTimeOfDay(delta) {
   const { overcast } = climate;
   uniforms.overcast.value = overcast;
   const angle = state.timeOfDay * Math.PI * 2 - Math.PI * 0.5;
-  const sunDirection = new THREE.Vector3(Math.cos(angle), Math.sin(angle), -0.42).normalize();
+  const sunDirection = new THREE.Vector3(Math.cos(angle), Math.sin(angle) * 0.66, -0.42).normalize(); // a low arc keeps the light raking and the shadows long
   const moonDirection = new THREE.Vector3(-Math.cos(angle) * 0.8, Math.max(0.35, -Math.sin(angle)), 0.5).normalize();
   uniforms.sunDirection.value.copy(sunDirection);
   uniforms.moonDirection.value.copy(moonDirection);
@@ -1451,8 +1499,8 @@ function updateTimeOfDay(delta) {
   uniforms.night.value = night;
   hemisphere.color.copy(palette.top).lerp(palette.horizon, 0.45);
   hemisphere.groundColor.copy(palette.bottom);
-  hemisphere.intensity = (0.55 + night * (0.7 + overcast * 0.9) + state.lightning * 3.2) * (1 - shelter * 0.86);
-  scene.environmentIntensity = (0.72 + night * (0.35 + overcast * 0.6)) * (1 - shelter * 0.86);
+  hemisphere.intensity = (0.36 + night * (0.8 + overcast * 0.9) + overcast * 0.12 + state.lightning * 3.2) * (1 - shelter * 0.86);
+  scene.environmentIntensity = (0.52 + night * (0.5 + overcast * 0.6) + overcast * 0.12) * (1 - shelter * 0.86);
   starField.material.opacity = night * (1 - overcast);
   updateGlow(clamp(night + overcast * 0.35, 0, 1));
   const haze = palette.horizon.clone().lerp(palette.bottom, 0.25);
@@ -1464,6 +1512,13 @@ function updateTimeOfDay(delta) {
     uniforms.horizonColor.value.lerp(local, climate.tintAmount * 0.7);
   }
   scene.fog.color.copy(haze);
+  const beside = selectedTrain().parts[0].root.position;
+  const early = Math.exp(-(((state.timeOfDay - 0.24) / 0.07) ** 2));
+  const late = Math.exp(-(((state.timeOfDay - 0.74) / 0.07) ** 2));
+  sunShine.copy(palette.light).multiplyScalar(palette.intensity * handover * (1 - overcast * 0.85) * (1 - shelter));
+  const thick = state.cameraMode === 6 ? 0 : clamp(climate.mist * (0.72 + early * 0.55 - late * 0.1 + night * 0.12), 0, 1.15) * (1 - shelter);
+  mistFloor = mistFloor === null ? beside.y : lerp(mistFloor, beside.y, 1 - Math.exp(-delta * 0.8));
+  updateMist(mistFloor - 7, thick, 15 + climate.mist * 12, daylight ? sunDirection : moonDirection, sunShine.clone().multiplyScalar(0.3), haze, state.elapsed);
   updateCloudLight({ direction: daylight ? sunDirection : moonDirection, light: palette.light.clone().multiplyScalar(palette.intensity * handover * (1 - overcast * 0.72) * 0.42), sky: palette.top.clone().lerp(palette.horizon, 0.5).multiplyScalar(0.95 - overcast * 0.35), ground: palette.bottom.clone().multiplyScalar(0.6), haze, hazeDensity: scene.fog.density * 0.9, flash: state.lightning });
   environment.update(scene, state.timeOfDay + Math.round(overcast * 6) * 0.5, state.quality === 'low' ? 0.02 : 0.008);
   shared.time.value = state.elapsed;
@@ -1679,6 +1734,7 @@ function cabView(train) {
     if (state.grip) releaseGrip();
     shownCab = cab;
   }
+  if (state.cameraMode === FILM_MODE) return null;
   const fov = cab ? state.cabZoom * (camera.aspect < 0.8 ? 1.27 : 1) : VIEW_FOV;
   if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
   if (!cab) return null;
@@ -1737,6 +1793,44 @@ function moveGrip(dy) {
 function releaseGrip() {
   if (state.grip?.control === 'horn') stopHorn();
   state.grip = null;
+}
+
+function frameAhead(train, metres) {
+  const { length } = routes[train.routeIndex];
+  return trackFrameAt(train.routeIndex, clamp(train.u + (metres * train.direction) / length, 0, 1));
+}
+
+/** Can a camera at `eye` see `look`, standing clear of the ground, the buildings and the railway? */
+function filmClear(look, eye) {
+  if (terrainHeight(eye.x, eye.z) > eye.y - 0.9) return false;
+  if (horizontalTrackDistance(eye.x, eye.y, eye.z, 14, 20) < 4.4) return false;
+  if (cameraOccluders.some((item) => eye.y > item.bottom && eye.y < item.top && Math.hypot(eye.x - item.x, eye.z - item.z) < item.radius + 1.5)) return false;
+  for (let step = 1; step < 8; step += 1) {
+    const point = eye.clone().lerp(look, step / 8);
+    if (terrainHeight(point.x, point.z) > point.y - 0.3) return false;
+  }
+  return occlusionFraction(look, eye) >= 1;
+}
+
+/** The lake this train is about to pass, if it is close. */
+function lakeNear(train) {
+  const { position } = train.parts[0].root;
+  const lake = landAt(position.x, position.z)?.lake;
+  if (!lake) return null;
+  const along = new THREE.Vector3(0, 0, -1).applyQuaternion(train.parts[0].root.quaternion);
+  const gap = (lake.x - position.x) * along.x + (lake.z - position.z) * along.z;
+  return gap > -40 && gap < 210 && Math.hypot(lake.x - position.x, lake.z - position.z) < 230 ? lake : null;
+}
+
+const FILM_MODE = 8;
+function filmFrame(train, delta) {
+  framing = film.update(train, delta);
+  camera.position.copy(framing.eye);
+  if (framing.fresh) { currentCameraLookAt.copy(framing.look); camera.up.set(0, 1, 0); } else currentCameraLookAt.lerp(framing.look, 1 - Math.exp(-delta * 9));
+  followThroughTunnel(train);
+  camera.lookAt(currentCameraLookAt);
+  const fov = framing.fov * (camera.aspect < 0.8 ? 1.22 : 1);
+  if (Math.abs(camera.fov - fov) > 0.01) { camera.fov = fov; camera.updateProjectionMatrix(); }
 }
 
 function cameraCompositionForMode(train) {
@@ -1820,7 +1914,22 @@ function chooseUnblockedVariant(train, delta) {
   variantPosition(train, cameraVariant.index, desiredCameraPosition);
 }
 
+/** Does a tree or boulder stand between the subject and the lens? */
+function treesBetween(target, eye) {
+  const land = landAt(eye.x, eye.z, 1.1);
+  if (!land) return false;
+  const length = eye.distanceTo(target);
+  for (let away = 2; away < length - 9; away += 5) {
+    const x = eye.x + ((target.x - eye.x) * away) / length;
+    const y = eye.y + ((target.y - eye.y) * away) / length;
+    const z = eye.z + ((target.z - eye.z) * away) / length;
+    if (land.crownAt(x, z) && y < land.heightAt(x, z) + 13) return true;
+  }
+  return false;
+}
+
 function occlusionFraction(target, cameraPosition) {
+  if (treesBetween(target, cameraPosition)) return 0;
   const probe = cameraPosition.clone();
   resolveCameraOcclusion(target, probe);
   return probe.distanceToSquared(cameraPosition) < 0.01 ? 1 : 0;
@@ -1866,8 +1975,8 @@ function followThroughTunnel(train) {
   const offset = cameraMode === 0 ? train.parts[train.parts.length - 1].offset + 24 : cameraMode === 1 ? 0 : 20;
   const distance = train.u * route.length - offset * train.direction;
   const depth = tunnelDepth(train.routeIndex, distance);
-  shelter = cameraMode <= 4 ? smoothstep(2, 46, depth) : 0;
-  if (cameraMode === 1 || cameraMode === 2 || cameraMode > 4) return;
+  shelter = cameraMode <= 4 || cameraMode === FILM_MODE ? smoothstep(2, 46, depth) : 0;
+  if (cameraMode === 1 || cameraMode === 2 || (cameraMode > 4 && cameraMode !== FILM_MODE)) return;
   const weight = smoothstep(-110, -14, depth);
   if (weight <= 0) return;
   const here = trackFrameAt(train.routeIndex, distance / route.length);
@@ -1886,6 +1995,8 @@ function updateCamera(delta) {
   }
   const train = selectedTrain();
   const cab = cabView(train);
+  framing = null;
+  if (state.cameraMode === FILM_MODE) { filmFrame(train, state.paused ? 0 : delta); return; }
   cameraCompositionForMode(train);
   if (cab) {
     followThroughTunnel(train);
@@ -1931,10 +2042,21 @@ function setCameraMode(mode) {
   cameraVariant.index = 0;
   state.cameraMode = mode;
   document.body.classList.toggle('cab-view', mode === CAB_MODE);
+  document.body.classList.toggle('film-view', mode === FILM_MODE);
+  film?.reset();
+  wakeControls();
   dom.hint.textContent = mode === CAB_MODE ? 'Drag to look around · drag the levers to drive · wheel to zoom · double-click to face forward · C camera · H horn' : ORBIT_HINT;
   dom.cameraLabel.textContent = cameraShortLabels[mode];
   dom.cameraButton.setAttribute('aria-label', `Change camera (current: ${cameraModes[mode].toLowerCase()})`);
   dom.cameraButton.title = cameraModes[mode];
+}
+
+// While filming, the controls step aside until the screen is touched.
+let quietTimer;
+function wakeControls() {
+  document.body.classList.remove('quiet');
+  clearTimeout(quietTimer);
+  if (state.cameraMode === FILM_MODE) quietTimer = setTimeout(() => { if (!state.mapOpen && !state.settingsOpen) document.body.classList.add('quiet'); }, 3500);
 }
 
 function cycleCamera() {
@@ -2337,7 +2459,10 @@ function bindInterface() {
   dom.cinematic.addEventListener('change', () => { state.cinematics = dom.cinematic.checked; });
   dom.audio.addEventListener('change', () => { state.audioEnabled = dom.audio.checked; if (!state.audioEnabled) stopHorn(); });
 
+  window.addEventListener('pointerdown', wakeControls, true);
+  window.addEventListener('keydown', wakeControls, true);
   renderer.domElement.addEventListener('pointerdown', (event) => {
+    if (state.cameraMode === FILM_MODE) return;
     state.dragging = true;
     state.pointerX = event.clientX;
     state.pointerY = event.clientY;
@@ -2419,6 +2544,8 @@ function initializeRenderer() {
   dom.world.appendChild(renderer.domElement);
   pipeline = new RenderPipeline(renderer, scene, camera);
   pipeline.configure(state.quality, Math.min(window.devicePixelRatio || 1, qualityProfiles[state.quality].pixelRatio));
+  waterMirror = new WaterMirror(renderer, scene);
+  waterMirror.configure(state.quality);
 
   hemisphere = new THREE.HemisphereLight(0xfff4d1, 0x8a7a6c, 1.12);
   sun = new THREE.DirectionalLight(0xffe0aa, 1.45);
@@ -2470,6 +2597,10 @@ async function initialize() {
     scene, quality: state.quality, lands, stations, islands: islandRecords, platforms: platformRecords, occluders: cameraOccluders,
     trackDistance: horizontalTrackDistance, getNight: () => starField.material.opacity,
   });
+  wake = new Wake(state.quality, scene, trains);
+  film = new FilmCamera({
+    covered: (train) => tunnelDepth(train.routeIndex, train.u * routes[train.routeIndex].length - 20 * train.direction) > -34,
+    buried: (eye) => terrainHeight(eye.x, eye.z) > eye.y - 0.4, lakeNear, frameAhead, terrainHeight, clear: filmClear });
   precipitation = new Precipitation({ low: 700, medium: 1800, high: 4200 }[state.quality], scene);
   applyWeather('auto');
   await yieldFrame();
@@ -2492,7 +2623,7 @@ async function initialize() {
   if (import.meta.env.DEV) {
     const problems = auditRailwayClearance();
     window.__CJ_RAIL_AUDIT__ = problems;
-    window.__CJ_DEBUG__ = { updateTrainPhysics, turnTrain, animate, scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, setCameraMode, getCab: () => shownCab, THREE, platforms: platformRecords };
+    window.__CJ_DEBUG__ = { film, waterMirror, wake, updateTrainPhysics, turnTrain, animate, scene, camera, renderer, pipeline, routes, batch, lands, tunnels, terrainHeight, climate, trains, stations, state, skyLife, setCameraMode, getCab: () => shownCab, THREE, platforms: platformRecords };
     window.__CJ_LIFE__ = skyLife.counts;
     if (problems.length) console.warn(`Railway clearance: ${problems.length} problems`, problems.slice(0, 20));
   }
@@ -2500,6 +2631,21 @@ async function initialize() {
 
 function trainNearPoint(point, radius) {
   return trains.some((train) => train.speed > 2 && train.parts[0].root.position.distanceToSquared(point) < radius * radius);
+}
+
+// Aperture, shutter and sun shafts for this frame.
+const lastEngine = new THREE.Vector3();
+function frameLens(delta) {
+  const train = selectedTrain();
+  const { parts } = train;
+  const travel = parts[0].root.position.clone().sub(lastEngine);
+  lastEngine.copy(parts[0].root.position);
+  const outside = !shownCab && state.cameraMode < 6;
+  const focus = framing ? framing.look : parts[0].root.position;
+  pipeline.frame(
+    { direction: lightDirection, light: sunShine, strength: 0.11 * (0.5 + climate.mist) * (1 - climate.overcast * 0.8) },
+    { focus: outside || framing ? clamp(camera.position.distanceTo(focus) - 5, 5, 160) : 400, aperture: framing ? 0.12 : outside ? 0.05 : 0.006, shutter: delta > 0 && travel.length() < 8 ? 0.5 : 0, parts, travel },
+  );
 }
 
 function animate() {
@@ -2523,9 +2669,15 @@ function animate() {
   updateShadowFrame();
   cloudField.update(delta, state.elapsed, camera);
   steam.update(delta, camera, shownCab ? 9 : 0);
+  wake.update(delta, {
+    trains, elapsed: state.elapsed, camera, light: precipitation.uniforms.uColor.value, pixelHeight: renderer.domElement.height, night: Math.min(1, starField.material.opacity + climate.overcast * 0.4),
+    sheltered: shelter > 0.3, indoors: Boolean(shownCab), snowAt: (point) => landAt(point.x, point.z)?.biome === 'frost' && terrainHeight(point.x, point.z) > point.y - 6,
+  });
   updateAudio();
   updateHUD();
   if (state.mapOpen && state.frames % 8 === 0) drawRouteMap();
+  waterMirror.update(camera, skyDome, [cloudField.mesh, precipitation.rain, precipitation.snow, precipitation.leaves, wake.points]);
+  frameLens(delta);
   pipeline.render();
   state.frames += 1;
   state.fpsFrames += 1;

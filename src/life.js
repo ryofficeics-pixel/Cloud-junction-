@@ -63,7 +63,7 @@ export function createSkyLife(ctx) {
     if (distance > island.radius * 0.72) return false;
     const level = island.land ? island.land.heightAt(x, z) : island.y;
     if (island.land && (level < (island.land.sea ?? -Infinity) + 0.8 || island.land.normalAt(x, z).y < 0.86)) return false;
-    if (island.land?.blocked(x, z)) return false;
+    if (island.land?.blocked(x, z) || island.land?.lakeAt(x, z) < 1.15) return false;
     if (trackDistance(x, level + 3, z, 25, 40) < clearance) return false;
     // Never walk into (or under) a platform.
     if (platforms.some((platform) => {
@@ -88,6 +88,7 @@ export function createSkyLife(ctx) {
       const side = index % 2 ? 1 : -1;
       const x = sample.x + sample.side.x * 34 * side;
       const z = sample.z + sample.side.z * 34 * side;
+      if (land.lakeAt(x, z) < 1.5) continue;
       pastures.push({ x, z, y: land.heightAt(x, z), radius: 62, biome: land.biome, land });
     }
   });

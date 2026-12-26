@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mirror } from './atmosphere.js';
 import { getMaterial, getTexture, shared, spawn } from './assets.js';
 import { cloudUniforms, NOISE } from './sky.js';
 import world from './world.json';
@@ -63,6 +64,8 @@ class Land {
     this.tunnelRanges = [];
     this.mouths = [];
     this.spanRanges = [];
+    this.waters = [];
+    this.lake = null;
   }
 
   sample(field, x, z) {
@@ -95,6 +98,13 @@ class Land {
     this.obstacles.get(key).push({ x, z, radius });
   }
 
+  /** Under the spread of a tree? */
+  crownAt(x, z) {
+    const list = [];
+    for (let dx = -1; dx <= 1; dx += 1) for (let dz = -1; dz <= 1; dz += 1) list.push(...(this.obstacles?.get(`${Math.floor(x / 10) + dx},${Math.floor(z / 10) + dz}`) || []));
+    return list.some((item) => item.radius > 1 && Math.hypot(item.x - x, item.z - z) < item.radius + 2.6);
+  }
+
   blocked(x, z) {
     if (!this.obstacles) return false;
     const column = Math.floor(x / 10);
@@ -106,6 +116,84 @@ class Land {
       }
     }
     return false;
+  }
+
+  /** Distance from the lake's centre in lake radii: below 1 is water. Infinity where there is no lake. */
+  lakeAt(x, z) {
+    const { lake } = this;
+    if (!lake) return Infinity;
+    const along = ((x - lake.x) * lake.along.x + (z - lake.z) * lake.along.z) / lake.length;
+    const across = ((x - lake.x) * lake.out.x + (z - lake.z) * lake.out.z) / lake.width;
+    const angle = Math.atan2(across, along);
+    return Math.hypot(along, across) / (1 + 0.09 * Math.sin(angle * 3 + 1) + 0.06 * Math.sin(angle * 5));
+  }
+
+  /** Dig a lake beside the flattest open stretch of line away from the station. */
+  digLake(stations) {
+    const [length, width, away] = [84, 42, 66];
+    let best = null;
+    this.vergeSamples.forEach((sample, index) => {
+      if (index % 8 || stations.some((station) => Math.hypot(sample.x - station.at[0], sample.z - station.at[1]) < 260) || this.mouths.some((mouth) => Math.hypot(sample.x - mouth.x, sample.z - mouth.z) < 190)) return;
+      [-1, 1].forEach((side) => {
+        const out = { x: sample.side.x * side, z: sample.side.z * side };
+        const along = { x: -out.z, z: out.x };
+        const level = sample.y + DECK - 1.7;
+        const centre = { x: sample.x + out.x * away, z: sample.z + out.z * away };
+        if (Math.hypot(centre.x - this.x, centre.z - this.z) > this.radius * 0.72) return;
+        let cost = 0;
+        for (let u = -1.4; u <= 1.41; u += 0.35) {
+          for (let v = -1; v <= 1.8; v += 0.4) {
+            const x = centre.x + along.x * u * length + out.x * v * width;
+            const z = centre.z + along.z * u * length + out.z * v * width;
+            const ground = this.heightAt(x, z);
+            cost += ground === -Infinity ? 400 : Math.abs(ground - level - 1) ** 1.3;
+            // The line itself must not bend round into the water.
+            if (Math.hypot(u, v) < 1.15 && this.vergeSamples.some((other, at) => at % 6 === 0 && Math.hypot(other.x - x, other.z - z) < 15)) cost += 500;
+          }
+        }
+        if (!best || cost < best.cost) best = { cost, x: centre.x, z: centre.z, out, along, level, length, width, away };
+      });
+    });
+    if (!best) return;
+    this.lake = best;
+    const { size } = this;
+    for (let row = 0; row < size; row += 1) {
+      for (let column = 0; column < size; column += 1) {
+        const x = this.x - this.half + column * this.cell;
+        const z = this.z - this.half + row * this.cell;
+        if (Math.abs(x - best.x) > 190 || Math.abs(z - best.z) > 190) continue;
+        const rim = this.lakeAt(x, z);
+        const index = row * size + column;
+        if (rim > 2.2 || this.lateral[index] < 9.5) continue;
+        const bed = best.level + 0.9 - 6.5 * (1 - smoothstep(0.35, 1.06, rim));
+        if (this.lateral[index] >= 13) this.heights[index] = bed + (this.heights[index] - bed) * smoothstep(1.05, 2, rim);
+        // Nothing on the railway's side of the water may hide the train or its reflection.
+        const facing = (x - best.x) * best.out.x + (z - best.z) * best.out.z < 0;
+        if (facing && rim > 1) this.heights[index] = Math.min(this.heights[index], best.level + 1.5);
+      }
+    }
+  }
+
+  buildLake(quality) {
+    const { lake } = this;
+    // The water reaches just past the shoreline, so it can never lie across the railway.
+    const geometry = new THREE.CircleGeometry(1, 72).rotateX(-Math.PI / 2);
+    const { position } = geometry.attributes;
+    for (let index = 0; index < position.count; index += 1) {
+      const [u, v] = [position.getX(index), position.getZ(index)];
+      const angle = Math.atan2(-v, u); // the mesh is turned so that its -z points away from the railway
+      const rim = u || v ? 1.12 * (1 + 0.09 * Math.sin(angle * 3 + 1) + 0.06 * Math.sin(angle * 5)) : 0;
+      position.setXYZ(index, u * rim * lake.length, 0, v * rim * lake.width);
+    }
+    geometry.computeBoundingSphere();
+    geometry.setAttribute('depth', new THREE.Float32BufferAttribute(new Float32Array(geometry.attributes.position.count * 2), 2));
+    const mesh = new THREE.Mesh(geometry, seaMaterial(quality, { ...this, sea: lake.level, calm: true }));
+    mesh.position.set(lake.x, lake.level, lake.z);
+    mesh.rotation.y = Math.atan2(-lake.along.z, lake.along.x);
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 2;
+    this.group.add(mesh);
+    this.waters.push({ mesh, x: lake.x, z: lake.z, radius: 100, level: lake.level, reach: 300 });
   }
 
   /** Is this spot in front of a tunnel portal, where planting would hide it? */
@@ -212,6 +300,7 @@ class Land {
       }
     }
     if (this.sea) this.fillPuddles();
+    if (this.biome === 'pine') this.digLake(stations);
   }
 
   /** Raise hollows below sea level that the open sea cannot reach, so no stray water shows inland. */
@@ -245,6 +334,7 @@ class Land {
     const { size } = this;
     for (let row = 0; row < size - 1; row += CHUNK) for (let column = 0; column < size - 1; column += CHUNK) this.buildChunk(row, column, base, material, quality);
     if (this.sea) this.buildSea(quality);
+    if (this.lake) this.buildLake(quality);
   }
 
   buildChunk(row, column, base, material, quality) {
@@ -458,6 +548,7 @@ class Land {
     sea.receiveShadow = true;
     sea.renderOrder = 2;
     this.group.add(sea);
+    this.waters.push({ mesh: sea, x: this.x, z: this.z, radius: this.radius, level: this.sea, reach: quality === 'high' ? 60 : -1 });
 
     const fallPositions = [];
     const fallData = [];
@@ -552,7 +643,7 @@ function terrainMaterial(land, quality) {
         float ambientOcclusion = mix(0.25, 1.0, vCover.b);
         reflectedLight.indirectDiffuse *= ambientOcclusion;
         reflectedLight.directDiffuse *= mix(1.0, ambientOcclusion, 0.25);
-        reflectedLight.directDiffuse += reflectedLight.indirectDiffuse * snowAmount * vec3(0.05, 0.12, 0.25);`);
+        reflectedLight.directDiffuse += reflectedLight.indirectDiffuse * snowAmount * vec3(0.06, 0.09, 0.14);`);
   };
   material.customProgramCacheKey = () => `terrain-${detailed}`;
   return material;
@@ -560,7 +651,7 @@ function terrainMaterial(land, quality) {
 
 function seaMaterial(quality, land) {
   // Water depth per texel keeps the shoreline and foam crisp however coarse the sea mesh is.
-  const { size, heights, sea } = land;
+  const { size, heights, sea, calm } = land;
   const texels = Uint16Array.from({ length: size * size }, (_, index) => THREE.DataUtils.toHalfFloat(clamp(sea - heights[index], -20, 60)));
   const depthMap = new THREE.DataTexture(texels, size, size, THREE.RedFormat, THREE.HalfFloatType);
   depthMap.minFilter = THREE.LinearFilter;
@@ -568,6 +659,7 @@ function seaMaterial(quality, land) {
   depthMap.needsUpdate = true;
   const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.09, metalness: 0, transparent: true, envMapIntensity: 1.15 });
   material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, mirror);
     shader.uniforms.uTime = shared.time;
     shader.uniforms.uDepth = { value: depthMap };
     shader.uniforms.uGrid = { value: new THREE.Vector4(land.x - land.half, land.z - land.half, 1 / (land.cell * size), 0.5 / size) };
@@ -575,16 +667,17 @@ function seaMaterial(quality, land) {
       .replace('#include <common>', '#include <common>\nattribute vec2 depth;\nvarying vec2 vDepth;\nvarying vec3 vWorldP;')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvDepth = depth; vWorldP = (modelMatrix * vec4(position, 1.0)).xyz;');
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>\nuniform float uTime;\nvarying vec2 vDepth;\nvarying vec3 vWorldP;\nuniform sampler2D uDepth;\nuniform vec4 uGrid;\n${NOISE}
+      .replace('#include <common>', `#include <common>\nuniform float uTime;\nvarying vec2 vDepth;\nvarying vec3 vWorldP;\nuniform sampler2D uDepth, uMirror;\nuniform mat4 uMirrorMatrix;\nuniform float uMirrorOn;\nuniform vec4 uGrid;\n${NOISE}
         float swell(vec2 p){ return fbm(p * 0.045 + uTime * 0.05) * 1.6 + ${quality === 'low' ? 'noise(p * 0.3 - uTime * 0.4) * 0.3' : 'fbm(p * 0.19 - vec2(uTime * 0.16, uTime * 0.09)) * 0.55 + noise(p * 0.9 + uTime * 0.6) * 0.07'}; }`)
       .replace('#include <map_fragment>', `
         float under = texture2D(uDepth, (vWorldP.xz - uGrid.xy) * uGrid.z + uGrid.w).r;
         float deep = max(under, 0.0);
-        vec3 shallow = vec3(0.22, 0.78, 0.72), mid = vec3(0.03, 0.42, 0.52), abyss = vec3(0.012, 0.12, 0.26);
+        vec3 shallow = ${calm ? 'vec3(0.2, 0.26, 0.15), mid = vec3(0.045, 0.13, 0.11), abyss = vec3(0.015, 0.06, 0.07)' : 'vec3(0.22, 0.78, 0.72), mid = vec3(0.03, 0.42, 0.52), abyss = vec3(0.012, 0.12, 0.26)'};
         vec3 water = mix(mix(shallow, mid, smoothstep(0.5, 9.0, deep)), abyss, smoothstep(8.0, 34.0, deep));
         float roll = sin(deep * 2.3 + uTime * 0.9 + 3.0 * noise(vWorldP.xz * 0.05));
         float lace = noise(vWorldP.xz * 0.55 + uTime * 0.15) * 0.6 + noise(vWorldP.xz * 1.7 - uTime * 0.2) * 0.4;
         float foam = smoothstep(0.45, 0.95, roll) * smoothstep(4.2, 0.6, deep) * smoothstep(0.28, 0.62, lace) + smoothstep(0.55, 0.05, deep) * smoothstep(0.2, 0.5, lace);
+        ${calm ? 'foam = 0.0;' : ''}
         foam += smoothstep(0.965, 1.0, vDepth.y) * (0.35 + 0.65 * lace);
         diffuseColor.rgb = mix(water, vec3(0.95, 0.98, 1.0), clamp(foam, 0.0, 1.0));
         diffuseColor.a = max(smoothstep(-0.05, 0.9, under) * mix(0.62, 0.97, smoothstep(0.3, 11.0, deep)), clamp(foam, 0.0, 1.0) * step(0.0, under));`)
@@ -594,9 +687,20 @@ function seaMaterial(quality, land) {
         float e = 0.6 + away * 0.004;
         float h0 = swell(vWorldP.xz);
         vec3 wave = vec3(h0 - swell(vWorldP.xz + vec2(e, 0.0)), e * 1.5, h0 - swell(vWorldP.xz + vec2(0.0, e)));
-        normal = normalize((viewMatrix * vec4(normalize(mix(vec3(0.0, 1.0, 0.0), normalize(wave), 1.0 / (1.0 + away * 0.0016))), 0.0)).xyz);`);
+        normal = normalize((viewMatrix * vec4(normalize(mix(vec3(0.0, 1.0, 0.0), normalize(wave), ${calm ? '0.22 *' : ''} 1.0 / (1.0 + away * 0.0016))), 0.0)).xyz);`)
+      .replace('#include <opaque_fragment>', `
+        vec3 toEye = normalize(vViewPosition);
+        float glance = 0.03 + 0.97 * pow(1.0 - clamp(dot(normal, toEye), 0.0, 1.0), 5.0);
+        vec3 flatN = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+        vec4 seen = uMirrorMatrix * vec4(vWorldP, 1.0);
+        vec2 ripple = (vec4(normal - flatN, 0.0) * viewMatrix).xz;
+        vec3 image = texture2D(uMirror, clamp(seen.xy / seen.w + ripple * vec2(0.16, 0.34) * ${calm ? '1.0' : '0.55'}, 0.001, 0.999)).rgb;
+        float mirrored = uMirrorOn * clamp(glance * ${calm ? '1.25 + 0.2' : '1.0'}, 0.0, 1.0) * (1.0 - clamp(foam, 0.0, 1.0));
+        outgoingLight = mix(outgoingLight, image + totalSpecular * 0.35, mirrored);
+        diffuseColor.a = max(diffuseColor.a, mirrored * smoothstep(-0.05, 0.4, under));
+        #include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => `sea-${quality === 'low'}`;
+  material.customProgramCacheKey = () => `sea-${quality === 'low'}-${Boolean(calm)}`;
   return material;
 }
 
